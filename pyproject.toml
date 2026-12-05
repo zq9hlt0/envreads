@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "envreads"
+version = "0.1.0"
+description = "Compare the environment variables your code reads with the files that document them."
+readme = "README.md"
+requires-python = ">=3.8"
+license = { text = "MIT" }
+dependencies = []
+
+[project.scripts]
+envreads = "envreads.cli:main"
+
+[tool.setuptools]
+packages = ["envreads"]
