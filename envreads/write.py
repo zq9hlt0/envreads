@@ -34,8 +34,12 @@ def target_file(root: str, name: Optional[str] = None) -> str:
     if not is_dotenv_doc(os.path.basename(name)):
         raise WriteError("%s is not an example dotenv file (such as %s); real .env files are never written"
                          % (name, NEW_FILE))
-    if os.path.islink(os.path.join(root, name)):
+    path = os.path.join(root, name)
+    if os.path.islink(path):
         raise WriteError("%s is a symlink; not writing through it" % name)
+    inside = os.path.join(os.path.realpath(root), "")
+    if not os.path.realpath(path).startswith(inside):
+        raise WriteError("%s is outside the project directory" % name)
     return name
 
 
@@ -61,7 +65,9 @@ def _encode(value: str) -> Optional[str]:
 
 def _entry(name: str, reads: Sequence[Read]) -> List[str]:
     first = reads[0]
-    where = "%s:%d" % (first.path, first.line)
+    # a file name may hold a newline, which would end the comment
+    path = "".join(c if c.isprintable() else repr(c)[1:-1] for c in first.path)
+    where = "%s:%d" % (path, first.line)
     more = len({(r.path, r.line) for r in reads}) - 1
     if more:
         where += " and %d more" % more

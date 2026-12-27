@@ -87,6 +87,27 @@ class Write(unittest.TestCase):
         self.assertEqual(self.cli("--write")[0], 2)
         self.assertEqual(self.get(".env"), "")
 
+    def test_to_cannot_leave_the_project(self):
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        os.symlink(outside.name, os.path.join(self.root, "link"))
+        up = os.path.join("..", os.path.basename(outside.name), ".env.example")
+        for name in (up, os.path.join("link", ".env.example"), os.path.join(outside.name, ".env.example")):
+            code, _, err = self.cli("--write", "--to", name)
+            self.assertEqual(code, 2, name)
+            self.assertIn("outside the project", err)
+        self.assertEqual(os.listdir(outside.name), [])
+        os.mkdir(os.path.join(self.root, "svc"))
+        self.assertEqual(self.cli("--write", "--to", "svc/.env.example")[0], 1)
+
+    def test_file_names_cannot_add_lines(self):
+        for name in ("a\nINJECTED=1\n.py", "b\rINJECTED=2.py", "c\u2028INJECTED=3.py"):
+            self.put(name, 'import os\nos.getenv("FROM_%s")\n' % name[0].upper())
+        self.cli("--write")
+        lines = self.get(".env.example").splitlines()
+        self.assertFalse([line for line in lines if line.startswith(("INJECTED", ".py"))])
+        self.assertIn("# optional, read at a\\nINJECTED=1\\n.py:2", lines)
+
     def test_several_example_files_need_a_choice(self):
         self.put(".env.example", "")
         self.put(".env.sample", "")
