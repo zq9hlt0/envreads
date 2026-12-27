@@ -12,6 +12,31 @@ python -m envreads path/to/project
 
 Exit status is 1 when it finds something, so it works as a CI step. Use `--no-fail` to only print.
 
+## Adding what is missing
+
+```
+python -m envreads path/to/project --suggest   # print the lines, write nothing
+python -m envreads path/to/project --write     # append them, then check again
+```
+
+Each variable that no documenting file names gets an entry with where it is read:
+
+```
+# required, read at app/db.py:12
+DATABASE_URL=
+
+# optional, read at app/log.py:4 and 1 more
+# LOG_LEVEL=info
+```
+
+Required means the code has no fallback, so the entry is left empty for you to
+fill and is still reported as `required-empty`. Optional entries are commented
+out, so copying the file changes nothing. Existing lines are never edited, and
+`.env` itself is never written. `--write` uses the example file at the project
+root, creates `.env.example` if there is none, and asks for `--to FILE` if there
+are several. System variables such as `HOME` or `CI`, and names it cannot write
+as a commented entry, are listed for you to check.
+
 ## What it reads
 
 Code reads, found without running anything:

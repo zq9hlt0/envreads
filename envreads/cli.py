@@ -8,6 +8,7 @@ from typing import List, Optional
 from . import __version__
 from .check import KINDS, run
 from .scan import DEFAULT_EXCLUDES
+from .write import WriteError, append, suggest, target_file
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -21,13 +22,44 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--exclude", action="append", default=[], metavar="DIR", help="skip a directory name (repeatable)")
     p.add_argument("--only", action="append", choices=KINDS, default=[], help="report only these kinds (repeatable)")
     p.add_argument("--no-fail", action="store_true", help="exit 0 even when findings exist")
+    add = p.add_mutually_exclusive_group()
+    add.add_argument("--suggest", action="store_true",
+                     help="print example-file lines for undocumented variables; writes nothing")
+    add.add_argument("--write", action="store_true",
+                     help="append those lines to the example dotenv file, then check again")
+    p.add_argument("--to", metavar="FILE",
+                   help="example file for --write, relative to path (default: the one at its root, or .env.example)")
     p.add_argument("--version", action="version", version="envreads " + __version__)
     return p
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    args = build_parser().parse_args(argv)
-    report = run(args.path, tuple(DEFAULT_EXCLUDES) + tuple(args.exclude), args.ignore)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if (args.suggest or args.write) and args.format == "json":
+        parser.error("--suggest and --write print text; drop --format json")
+    if args.to and not args.write:
+        parser.error("--to only applies to --write")
+    excludes = tuple(DEFAULT_EXCLUDES) + tuple(args.exclude)
+    report = run(args.path, excludes, args.ignore)
+    if args.suggest or args.write:
+        block, added, skipped = suggest(report)
+        if skipped:
+            print("not added, check by hand: " + ", ".join(skipped), file=sys.stderr)
+        if args.suggest:
+            sys.stdout.write(block)
+            return 0
+        if added:
+            try:
+                target = target_file(args.path, args.to)
+                append(args.path, target, block)
+            except (WriteError, OSError) as error:
+                print("envreads: %s" % error, file=sys.stderr)
+                return 2
+            print("added %d variable(s) to %s" % (len(added), target))
+            report = run(args.path, excludes, args.ignore)
+        else:
+            print("nothing to add")
     findings = [f for f in report.findings if not args.only or f.kind in args.only]
     if args.format == "json":
         json.dump({
