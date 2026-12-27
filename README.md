@@ -19,7 +19,7 @@ Code reads, found without running anything:
 - Python (parsed with `ast`): `os.environ["X"]`, `os.environ.get("X", default)`, `os.getenv("X", default)`, `"X" in os.environ`, including `from os import environ, getenv` and aliases.
 - JavaScript and TypeScript: `process.env.X`, `process.env["X"]`, `import.meta.env.X`, with `??` and `||` string defaults.
 - Go: `os.Getenv("X")`, `os.LookupEnv("X")`.
-- Docker Compose files (`compose.yaml`, `docker-compose.yml`, `docker-compose.prod.yml` and similar): `$X` and every `${X...}` form, including nested defaults, and bare names listed under `environment` or `args`. `$$` escapes and YAML comments are ignored.
+- Docker Compose files (`compose.yaml`, `docker-compose.yml`, `docker-compose.prod.yml`, `compose-local.yaml` and similar): `$X` and every `${X...}` form, including nested defaults, and names that `environment` or `args` pass through from the shell (`- X`, `[X]`, `X:`, `X: null`, `X: ~`). `$$` escapes and YAML comments are ignored.
 
 Documentation:
 
@@ -60,7 +60,7 @@ The same problem at several read sites is reported once, with a count of the oth
 
 - Reads are matched by pattern in JavaScript and Go, so a read built from a variable is not seen.
 - Names a framework reads for you (for example a settings library that maps fields to variables) are not seen.
-- Compose files are read line by line, not with a full YAML parser. Flow mappings under `environment` (`{A: , B: }`) do not count their bare keys. `include` and `extends` targets are only seen if they are inside the scanned directory under a Compose file name.
+- Compose files are read line by line, not with a full YAML parser. YAML aliases and merge keys are not expanded: names passed through by a block that is only pulled in with `*name` or `<<: *name` (for example an `x-env: &name` list) are missed, though `$X` inside it is still found. An anchor written directly on `environment:` or `args:` is read. `include` and `extends` targets are only seen if they are inside the scanned directory under a Compose file name.
 - Shell scripts and Dockerfiles are not read.
 
 ## License

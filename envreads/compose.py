@@ -18,9 +18,14 @@ MAX_JOINED = 20
 # Set by the shell or the system on the machine running Compose, not project config.
 HOST_VARS = frozenset({"HOME", "PATH", "PWD", "SHELL", "USER"})
 
-_FILE = re.compile(r"(?:docker-)?compose(?:\.[^/]+)?\.ya?ml\Z")
+_FILE = re.compile(r"(?:docker-)?compose(?:[._-][^/]*)?\.ya?ml\Z")
 _NAME = re.compile(r"[_A-Za-z][_A-Za-z0-9]*")
 _KEY = re.compile(r"""(\s*(?:-\s+)*)("(?:[^"\\]|\\.)*"|'[^']*'|[^\s'"#{\[&*!|>%@`-][^#]*?|-[^\s#][^#]*?):(?=\s|\Z)""")
+_PROPERTIES = re.compile(r"\s*(?:[&!]\S*(?:\s+|\Z))*")  # anchors and tags
+_NULLS = ("", "~", "null", "Null", "NULL")
+# one entry of a flow list or mapping that takes its value from the shell
+_FLOW_LIST_NAME = re.compile(r"""\s*(["']?)([_A-Za-z][_A-Za-z0-9]*)\1\s*\Z""")
+_FLOW_MAP_NAME = re.compile(r"""\s*(["']?)([_A-Za-z][_A-Za-z0-9]*)\1\s*(?::\s*(?:~|null|Null|NULL)?\s*)?\Z""")
 _BLOCK = re.compile(r"(?:^|\s)[|>][-+0-9]*\s*(?:#.*)?\Z")
 
 
@@ -132,15 +137,73 @@ def _strip_comment(line: str, quote: str) -> Tuple[str, str]:
     return line, quote
 
 
+class _Flow:
+    """A [..] or {..} value of "environment" or "args", possibly over several lines."""
+
+    def __init__(self, opening: str) -> None:
+        self.pattern = _FLOW_LIST_NAME if opening == "[" else _FLOW_MAP_NAME
+        self.depth = 0
+        self.quote = ""
+        self.item = ""
+        self.lineno = 0
+        self.done = False
+
+    def feed(self, text: str, lineno: int) -> List[Tuple[str, int]]:
+        """Bare names completed by this line, with the line each one is on."""
+        names: List[Tuple[str, int]] = []
+
+        def end_item() -> None:
+            m = self.pattern.match(self.item)
+            if m:
+                names.append((m.group(2), self.lineno))
+            self.item = ""
+
+        for c in text + " ":
+            if self.quote:
+                if c == self.quote:
+                    self.quote = ""
+            elif c in "\"'":
+                self.quote = c
+            elif c in "[{":
+                self.depth += 1
+                if self.depth == 1:
+                    continue
+            elif c in "]}":
+                self.depth -= 1
+                if self.depth == 0:
+                    end_item()
+                    self.done = True
+                    break
+            elif c == "," and self.depth == 1:
+                end_item()
+                continue
+            if not self.item.strip():
+                self.lineno = lineno
+            self.item += c
+        return names
+
+
 def scan_compose(path: str, text: str) -> List[Read]:
     reads: List[Read] = []
     quote = ""
     block_indent = -1  # indentation of the line that opened a | or > block
     names_indent = -1  # indentation of an open "environment:" or "args:" key
 
+    flow: Optional[_Flow] = None
     held = ""  # text holding a "${" that has not closed yet
     held_indent = 0
     starts: List[Tuple[int, int]] = []  # (offset in held, line number)
+
+    def add_bare(name: str, lineno: int) -> None:
+        if name not in HOST_VARS:
+            reads.append(Read(name, path, lineno, False))
+
+    def feed_flow(text: str, lineno: int) -> None:
+        nonlocal flow
+        for name, at in flow.feed(text, lineno):
+            add_bare(name, at)
+        if flow.done:
+            flow = None
 
     def flush() -> None:
         nonlocal held
@@ -184,21 +247,32 @@ def scan_compose(path: str, text: str) -> List[Read]:
         key = None if continued or held else _KEY.match(line)
         value = line[key.end():] if key else line
 
-        if names_indent >= 0 and not continued:
+        name = key.group(2).strip("\"'") if key else ""
+        rest = value[_PROPERTIES.match(value).end():].strip()
+        if flow:
+            feed_flow(line, lineno)
+        elif names_indent >= 0 and not continued:
             item = line.strip()
-            if indent > names_indent or (indent == names_indent and item.startswith("-")):
+            if indent > names_indent and item[:1] in ("[", "{"):
+                flow = _Flow(item[0])
+                names_indent = -1
+                feed_flow(item, lineno)
+            elif indent > names_indent or (indent == names_indent and item.startswith("-")):
+                bare = ""
                 if item.startswith("- "):
                     bare = item[2:].strip().strip("\"'")
-                elif key and not value.strip():
-                    bare = key.group(2).strip("\"'")
-                else:
-                    bare = ""
-                if _NAME.fullmatch(bare) and bare not in HOST_VARS:
-                    reads.append(Read(bare, path, lineno, False))
+                elif key and rest in _NULLS:
+                    bare = name
+                if _NAME.fullmatch(bare):
+                    add_bare(bare, lineno)
             else:
                 names_indent = -1
-        if key and key.group(2) in ("environment", "args") and not value.strip():
-            names_indent = len(key.group(1))
+        if name in ("environment", "args") and not flow:
+            if not rest:
+                names_indent = len(key.group(1))
+            elif rest[0] in "[{":
+                flow = _Flow(rest[0])
+                feed_flow(rest, lineno)
 
         add(value, lineno, len(key.group(1)) if key else indent, True)
         if not continued and _BLOCK.search(value):

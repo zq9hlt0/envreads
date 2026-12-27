@@ -40,9 +40,10 @@ class Interpolation(unittest.TestCase):
 
 class ComposeFiles(unittest.TestCase):
     def test_file_names(self):
-        for name in ("compose.yaml", "docker-compose.yml", "docker-compose.prod.yaml", "compose.override.yml"):
+        for name in ("compose.yaml", "docker-compose.yml", "docker-compose.prod.yaml", "compose.override.yml",
+                     "docker-compose-dev.yml", "docker-compose_prod.yaml", "compose-local.yml"):
             self.assertTrue(is_compose_file(name), name)
-        for name in ("decompose.yml", "composer.yaml", "values.yaml", "compose.py"):
+        for name in ("decompose.yml", "composed.yml", "composer.yaml", "values.yaml", "compose.py"):
             self.assertFalse(is_compose_file(name), name)
 
     def test_comments_and_quotes(self):
@@ -98,6 +99,61 @@ class ComposeFiles(unittest.TestCase):
                 ports:
                   - HTTP
             """), ["TOKEN", "VERSION", "KEY"])
+
+    def test_anchor_or_tag_on_the_key(self):
+        self.assertEqual(names("""\
+            a:
+              environment: &env
+                - FOO
+                - BAR
+            b:
+              environment: !override &m
+                BAZ:
+            """), ["FOO", "BAR", "BAZ"])
+
+    def test_flow_lists_and_mappings(self):
+        found = reads("""\
+            environment: [FOO, "BAR", SET=1, 'Q=a,B']
+            build:
+              args: &a [  # ${NO}
+                ONE,
+                TWO=2,
+                "THREE",
+              ]
+            ports: [HTTP]
+            environment: {M: , N: null, O: ~, P: "", R: x}
+            environment:
+              [LATE]
+            """)
+        self.assertEqual([(r.name, r.line) for r in found],
+                         [("FOO", 1), ("BAR", 1), ("ONE", 4), ("THREE", 6),
+                          ("M", 9), ("N", 9), ("O", 9), ("LATE", 11)])
+
+    def test_flow_values_are_still_interpolated(self):
+        self.assertEqual(names('environment: ["A=${B}", C]\n'), ["C", "B"])
+
+    def test_null_values_pass_through(self):
+        self.assertEqual(names("""\
+            environment:
+              A: null
+              B: ~
+              C: NULL
+              D: ""
+              E: nullable
+            """), ["A", "B", "C"])
+
+    def test_quoted_section_key(self):
+        self.assertEqual(names('"environment":\n  - FOO\n'), ["FOO"])
+
+    def test_aliases_are_not_expanded(self):
+        # documented limit
+        self.assertEqual(names("""\
+            x-env: &e
+              - FOO
+            services:
+              a:
+                environment: *e
+            """), [])
 
     def test_host_variables_are_left_out(self):
         self.assertEqual(names("v: ${HOME}/data:$PWD\n"), [])
