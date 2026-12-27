@@ -7,6 +7,7 @@ import os
 import re
 from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 
+from .compose import is_compose_file, scan_compose
 from .model import Read
 
 DEFAULT_EXCLUDES = (
@@ -30,7 +31,7 @@ def iter_source_files(root: str, excludes: Sequence[str]) -> Iterator[str]:
         dirnames[:] = sorted(d for d in dirnames if d not in excl)
         for name in sorted(filenames):
             ext = os.path.splitext(name)[1].lower()
-            if ext in PY_EXT or ext in JS_EXT or ext in GO_EXT:
+            if ext in PY_EXT or ext in JS_EXT or ext in GO_EXT or is_compose_file(name):
                 yield os.path.join(dirpath, name)
 
 
@@ -234,4 +235,6 @@ def scan_reads(root: str, excludes: Sequence[str] = DEFAULT_EXCLUDES,
             reads.extend(scan_js(rel, text))
         elif ext in GO_EXT:
             reads.extend(scan_go(rel, text))
+        elif is_compose_file(os.path.basename(path)):
+            reads.extend(scan_compose(rel, text))
     return reads, count

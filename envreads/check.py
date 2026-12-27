@@ -1,14 +1,22 @@
 from __future__ import annotations
 
 import os
+import re
 from collections import defaultdict
+from dataclasses import replace
 from typing import Dict, List, Optional, Sequence
 
+from .compose import is_compose_file
 from .docs import is_dotenv_doc, scan_docs
 from .model import Doc, Finding, Read, Report
 from .scan import DEFAULT_EXCLUDES, scan_reads
 
 KINDS = ("undocumented", "unused", "required-commented", "required-empty", "default-mismatch")
+
+
+def _natural(text: str) -> list:
+    """Sort key that puts file.yml:9 before file.yml:15."""
+    return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", text)]
 
 
 def check(reads: Sequence[Read], docs: Sequence[Doc], ignore: Sequence[str] = ()) -> List[Finding]:
@@ -22,6 +30,10 @@ def check(reads: Sequence[Read], docs: Sequence[Doc], ignore: Sequence[str] = ()
 
     literal = [r for r in reads if r.name is not None]
     read_names = {r.name for r in literal}
+
+    # Compose itself reads these from .env, so listing them is not leftover config.
+    if any(is_compose_file(os.path.basename(r.path)) for r in reads):
+        read_names.update(n for n in dotenv if n.startswith("COMPOSE_"))
 
     seen = set()
     for r in literal:
@@ -60,18 +72,28 @@ def check(reads: Sequence[Read], docs: Sequence[Doc], ignore: Sequence[str] = ()
                 if e.value not in (None, "") and e.value != r.default:
                     findings.append(Finding(
                         "default-mismatch", r.name,
-                        "code default %r at %s:%d, %s shows %r" % (r.default, r.path, r.line, e.path, e.value),
+                        "default %r at %s:%d, %s shows %r" % (r.default, r.path, r.line, e.path, e.value),
                         e.path, e.line))
                     break
 
-    findings.sort(key=lambda f: (KINDS.index(f.kind), f.name, f.path, f.line))
-    # drop exact duplicates
-    out, keys = [], set()
+    findings.sort(key=lambda f: (KINDS.index(f.kind), f.name, f.path, f.line, _natural(f.detail)))
+    return _merge_repeats(findings)
+
+
+def _merge_repeats(findings: Sequence[Finding]) -> List[Finding]:
+    """One finding per problem: many reads of the same variable are counted, not listed."""
+    groups: Dict[tuple, List[Finding]] = {}
     for f in findings:
-        k = (f.kind, f.name, f.detail)
-        if k not in keys:
-            keys.add(k)
-            out.append(f)
+        # the read location is the only part of the detail that differs between repeats
+        problem = re.sub(r" at .*?:\d+, ", " at ?, ", f.detail)
+        groups.setdefault((f.kind, f.name, f.path, f.line, problem), []).append(f)
+    out = []
+    for group in groups.values():
+        first = group[0]
+        extra = len({f.detail for f in group}) - 1
+        if extra:
+            first = replace(first, detail="%s (and %d more read%s)" % (first.detail, extra, "s" if extra > 1 else ""))
+        out.append(first)
     return out
 
 

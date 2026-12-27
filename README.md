@@ -19,6 +19,7 @@ Code reads, found without running anything:
 - Python (parsed with `ast`): `os.environ["X"]`, `os.environ.get("X", default)`, `os.getenv("X", default)`, `"X" in os.environ`, including `from os import environ, getenv` and aliases.
 - JavaScript and TypeScript: `process.env.X`, `process.env["X"]`, `import.meta.env.X`, with `??` and `||` string defaults.
 - Go: `os.Getenv("X")`, `os.LookupEnv("X")`.
+- Docker Compose files (`compose.yaml`, `docker-compose.yml`, `docker-compose.prod.yml` and similar): `$X` and every `${X...}` form, including nested defaults, and bare names listed under `environment` or `args`. `$$` escapes and YAML comments are ignored.
 
 Documentation:
 
@@ -35,7 +36,11 @@ Documentation:
 | `required-empty` | the code reads `X` with no fallback, the example gives it an empty value |
 | `default-mismatch` | the code default for `X` differs from the value in the example |
 
-Only Python `os.environ["X"]` counts as a read with no fallback. A read whose name is not a string literal (`os.environ.get(name)`) cannot be matched, so it is counted and printed in the summary line, not guessed at.
+A read with no fallback is Python `os.environ["X"]`, or `$X`, `${X}`, `${X?message}` and `${X:?message}` in a Compose file. A variable used inside another one's default (`${A:-$B}`) is not treated as required. A Compose default is compared with the example value like a code default.
+
+Compose files are read for the variables they take from your shell or `.env`, so `HOME`, `PATH`, `PWD`, `SHELL` and `USER` are left out, and `COMPOSE_*` settings in a dotenv file are not reported as unused.
+
+The same problem at several read sites is reported once, with a count of the others. A read whose name is not a string literal (`os.environ.get(name)`) cannot be matched, so it is counted and printed in the summary line, not guessed at.
 
 `unused` is reported only for dotenv files. Markdown mentions can be constants or other names, so they only count as documentation for the `undocumented` check.
 
@@ -55,7 +60,8 @@ Only Python `os.environ["X"]` counts as a read with no fallback. A read whose na
 
 - Reads are matched by pattern in JavaScript and Go, so a read built from a variable is not seen.
 - Names a framework reads for you (for example a settings library that maps fields to variables) are not seen.
-- Docker Compose files and shell scripts are not read as documentation yet.
+- Compose files are read line by line, not with a full YAML parser. Flow mappings under `environment` (`{A: , B: }`) do not count their bare keys. `include` and `extends` targets are only seen if they are inside the scanned directory under a Compose file name.
+- Shell scripts and Dockerfiles are not read.
 
 ## License
 
