@@ -179,6 +179,25 @@ class AcrossFiles(unittest.TestCase):
         self.assertEqual(self.scan(files), [("DB_host", "db.py"), ("K_a", "base.py"),
                                             ("a", "base.py")])
 
+    def test_a_class_reusing_the_name_of_its_imported_base(self):
+        found = self.scan({
+            "app/__init__.py": "",
+            "app/base.py": V2 + "class Settings(BaseSettings):\n    a: str = ''\n",
+            "app/config.py": "from .base import Settings\n"
+                             "class Settings(Settings):\n    b: str = ''\n",
+        })
+        self.assertEqual(found, [("a", "app/base.py"), ("b", "app/config.py")])
+
+    def test_two_classes_with_one_name_in_a_file(self):
+        found = self.scan({"config.py": V2 + (
+            "class S(BaseSettings, env_prefix='A_'):\n    a: str = ''\n"
+            "class First(S):\n    b: str = ''\n"
+            "class S(BaseSettings, env_prefix='B_'):\n    c: str = ''\n"
+            "class Second(S):\n    d: str = ''\n"
+        )})
+        self.assertEqual([name for name, _ in found],
+                         ["A_a", "A_b", "B_c", "B_d"])
+
     def test_ambiguous_modules_and_cycles_are_left_alone(self):
         base = V2 + "class Base(BaseSettings):\n    a: str = ''\n"
         self.assertEqual(self.scan({

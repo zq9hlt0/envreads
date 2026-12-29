@@ -26,12 +26,14 @@ class _Module:
     def __init__(self, path: str, tree: ast.AST) -> None:
         self.path = path
         self.tree = tree
-        self.classes: Dict[str, ast.ClassDef] = {}
-        self.names: Dict[str, Tuple[int, str, str]] = {}  # local name -> (level, module, name)
+        self.classes: List[ast.ClassDef] = []
+        # local name -> its (line, class or (level, module, name) import), in line order
+        self.names: Dict[str, List[Tuple[int, object]]] = {}
         self.pydantic: Dict[str, bool] = {}  # spelling of BaseSettings -> is pydantic v1
         for node in ast.walk(tree):
             if isinstance(node, ast.ClassDef):
-                self.classes[node.name] = node
+                self.classes.append(node)
+                self.names.setdefault(node.name, []).append((node.lineno, node))
             elif isinstance(node, ast.ImportFrom):
                 for alias in node.names:
                     bound = alias.asname or alias.name
@@ -39,12 +41,16 @@ class _Module:
                     if node.level == 0 and pydantic and alias.name == "BaseSettings":
                         self.pydantic[bound] = node.module != "pydantic_settings"
                     else:
-                        self.names[bound] = (node.level, node.module or "", alias.name)
+                        source = (node.level, node.module or "", alias.name)
+                        self.names.setdefault(bound, []).append((node.lineno, source))
             elif isinstance(node, ast.Import):
                 for alias in node.names:
                     if alias.name in ("pydantic", "pydantic_settings"):
                         module = alias.asname or alias.name
                         self.pydantic[module + ".BaseSettings"] = alias.name == "pydantic"
+        self.classes.sort(key=lambda n: n.lineno)
+        for bindings in self.names.values():
+            bindings.sort(key=lambda b: b[0])
 
 
 class _Project:
@@ -89,18 +95,23 @@ class _Project:
             return None
         return found[0] if found else None
 
-    def find(self, module: _Module, name: str,
+    def find(self, module: _Module, name: str, before: Optional[int] = None,
              seen: Optional[Set[Tuple[str, str]]] = None) -> Optional[Tuple[_Module, ast.ClassDef]]:
-        """Where the class this file calls name is defined."""
-        if name in module.classes:
-            return module, module.classes[name]
+        """The class this file calls name, as bound above line before if it is."""
+        bindings = module.names.get(name)
+        if not bindings:
+            return None
+        earlier = [b for b in bindings if before is not None and b[0] < before]
+        target = (earlier or bindings)[-1][1]
+        if isinstance(target, ast.ClassDef):
+            return module, target
         seen = set() if seen is None else seen
-        if name not in module.names or (module.path, name) in seen:
+        if (module.path, name) in seen:
             return None
         seen.add((module.path, name))
-        level, dotted, original = module.names[name]
-        target = self.module(module, level, dotted)
-        return self.find(target, original, seen) if target else None
+        level, dotted, original = target  # type: ignore[misc]
+        source = self.module(module, level, dotted)
+        return self.find(source, original, None, seen) if source else None
 
     def evaluate(self, module: _Module, node: ast.ClassDef) -> _Class:
         """The fields and options of a class, including what it inherits."""
@@ -115,7 +126,7 @@ class _Project:
             if dotted in module.pydantic:
                 cls.settings, cls.v1 = True, module.pydantic[dotted]
                 continue
-            found = self.find(module, dotted)
+            found = self.find(module, dotted, node.lineno)
             if found and found[1] is not node:
                 parent = self.evaluate(*found)
                 parents.append(parent)
@@ -253,7 +264,7 @@ def settings_reads(files: Sequence[Tuple[str, ast.AST]]) -> List[Read]:
     project = _Project(modules)
     found: List[Tuple[_Module, ast.ClassDef, _Class]] = []
     for module in modules:
-        for node in module.classes.values():
+        for node in module.classes:
             cls = project.evaluate(module, node)
             if cls.settings:
                 found.append((module, node, cls))
@@ -273,7 +284,7 @@ def settings_reads(files: Sequence[Tuple[str, ast.AST]]) -> List[Read]:
         if id(node) in reprefixed and node.name not in called:
             continue
         for name, (module, stmt) in cls.fields.items():
-            nested = project.find(module, _tail(stmt.annotation))
+            nested = project.find(module, _tail(stmt.annotation), stmt.lineno)
             if nested and project.evaluate(*nested).settings:
                 continue  # a nested settings class reads its own variables
             reads[_read(cls, name, stmt, module.path)] = None
