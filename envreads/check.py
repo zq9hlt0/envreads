@@ -10,6 +10,7 @@ from .compose import is_compose_file
 from .docs import is_dotenv_doc, scan_docs
 from .model import Doc, Finding, Read, Report
 from .scan import DEFAULT_EXCLUDES, scan_reads
+from .settings import resolve_names
 
 KINDS = ("undocumented", "unused", "required-commented", "required-empty", "default-mismatch")
 
@@ -69,7 +70,7 @@ def check(reads: Sequence[Read], docs: Sequence[Doc], ignore: Sequence[str] = ()
                     e.path, e.line))
         if r.has_default and r.default not in (None, ""):
             for e in entries:
-                if e.value not in (None, "") and e.value != r.default:
+                if e.value not in (None, "") and not _same(e.value, r.default, r.number):
                     findings.append(Finding(
                         "default-mismatch", r.name,
                         "default %r at %s:%d, %s shows %r" % (r.default, r.path, r.line, e.path, e.value),
@@ -78,6 +79,17 @@ def check(reads: Sequence[Read], docs: Sequence[Doc], ignore: Sequence[str] = ()
 
     findings.sort(key=lambda f: (KINDS.index(f.kind), f.name, f.path, f.line, _natural(f.detail)))
     return _merge_repeats(findings)
+
+
+def _same(value: str, default: Optional[str], number: bool) -> bool:
+    if value == default:
+        return True
+    if not number:
+        return False
+    try:
+        return float(value) == float(default)  # type: ignore[arg-type]
+    except ValueError:
+        return False
 
 
 def _merge_repeats(findings: Sequence[Finding]) -> List[Finding]:
@@ -101,6 +113,7 @@ def run(root: str, excludes: Sequence[str] = DEFAULT_EXCLUDES, ignore: Sequence[
     skipped: List[str] = []
     reads, count = scan_reads(root, excludes, skipped)
     docs, files = scan_docs(root, excludes)
+    reads = resolve_names(reads, [d.name for d in docs])
     report = Report(reads=[r for r in reads if r.name is not None],
                     docs=list(docs), dynamic=[r for r in reads if r.name is None],
                     files_scanned=count, doc_files=files, skipped=skipped)

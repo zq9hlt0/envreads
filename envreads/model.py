@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 
 @dataclass(frozen=True)
@@ -20,6 +20,11 @@ class Read:
     required: bool
     default: Optional[str] = None
     has_default: bool = False
+    # pydantic settings only; settled against the documented names before checking
+    any_case: bool = False
+    choices: Tuple[str, ...] = ()
+    nested: Optional[str] = None
+    number: bool = False  # the default is a number, so 30 and 30.0 agree
 
 
 @dataclass(frozen=True)

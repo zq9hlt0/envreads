@@ -9,6 +9,7 @@ from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tupl
 
 from .compose import is_compose_file, scan_compose
 from .model import Read
+from .settings import settings_reads
 
 DEFAULT_EXCLUDES = (
     ".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", "venv", "env",
@@ -148,7 +149,7 @@ def scan_python(path: str, text: str) -> List[Read]:
     tree = ast.parse(text, filename=path)
     visitor = _PyVisitor(path)
     visitor.visit(tree)
-    return visitor.reads
+    return visitor.reads + settings_reads(tree, path)
 
 
 # ---------------------------------------------------------------- JS / TS
