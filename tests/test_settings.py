@@ -3,7 +3,7 @@ import tempfile
 import unittest
 
 from envreads.check import run
-from envreads.scan import scan_python
+from envreads.scan import scan_python, scan_reads
 from envreads.settings import resolve_names
 
 V2 = "from pydantic import Field, AliasChoices\nfrom pydantic_settings import BaseSettings, SettingsConfigDict\n"
@@ -143,6 +143,51 @@ class SettingsProject(unittest.TestCase):
                     handle.write(text)
             found = sorted((f.kind, f.name) for f in run(root).findings)
         self.assertEqual(found, [("default-mismatch", "RETRIES"), ("default-mismatch", "VERSION")])
+
+class AcrossFiles(unittest.TestCase):
+    def scan(self, files):
+        with tempfile.TemporaryDirectory() as root:
+            for name, text in files.items():
+                path = os.path.join(root, name)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w") as handle:
+                    handle.write(text)
+            return sorted((r.name, r.path) for r in scan_reads(root)[0])
+
+    def test_bases_and_mixins_through_imports_and_reexports(self):
+        found = self.scan({
+            "app/__init__.py": "",
+            "app/groups/__init__.py": "from .cache import Cache\n",
+            "app/groups/cache.py": "from pydantic import BaseModel\n"
+                                   "class Cache(BaseModel):\n    cache: str = ''\n",
+            "app/base.py": V2 + "class Base(BaseSettings, env_prefix='X_'):\n    a: str = ''\n",
+            "app/config.py": "from app.base import Base\nfrom .groups import Cache\n"
+                             "class Settings(Cache, Base):\n    b: str = ''\n",
+        })
+        self.assertEqual(found, [("X_a", "app/base.py"), ("X_b", "app/config.py"),
+                                 ("X_cache", "app/groups/cache.py")])
+
+    def test_a_base_reprefixed_elsewhere_and_a_nested_class(self):
+        files = {
+            "base.py": V2 + "class Base(BaseSettings):\n    a: str = ''\n",
+            "db.py": V2 + "class Db(BaseSettings, env_prefix='DB_'):\n    host: str = ''\n",
+            "config.py": "from base import Base\nfrom db import Db\n"
+                         "class Kid(Base, env_prefix='K_'):\n    db: Db = Db()\n",
+        }
+        self.assertEqual(self.scan(files), [("DB_host", "db.py"), ("K_a", "base.py")])
+        files["use.py"] = "from base import Base\nBase()\n"
+        self.assertEqual(self.scan(files), [("DB_host", "db.py"), ("K_a", "base.py"),
+                                            ("a", "base.py")])
+
+    def test_ambiguous_modules_and_cycles_are_left_alone(self):
+        base = V2 + "class Base(BaseSettings):\n    a: str = ''\n"
+        self.assertEqual(self.scan({
+            "one/base.py": base,
+            "two/base.py": base.replace("a:", "b:"),
+            "main.py": "from base import Base\nclass S(Base):\n    c: str = ''\n",
+            "loop.py": "from loop2 import B\nclass A(B):\n    d: str = ''\n",
+            "loop2.py": "from loop import A\nclass B(A):\n    e: str = ''\n",
+        }), [("a", "one/base.py"), ("b", "two/base.py")])
 
 
 if __name__ == "__main__":

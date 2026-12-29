@@ -12,10 +12,131 @@ _OPTIONS = ("env_prefix", "env_nested_delimiter", "case_sensitive", "alias_gener
 
 
 class _Class:
-    def __init__(self, v1: bool) -> None:
-        self.v1 = v1
+    def __init__(self) -> None:
+        self.settings = False  # derives from BaseSettings
+        self.v1 = False
         self.options: Dict[str, object] = {}
-        self.fields: Dict[str, ast.AnnAssign] = {}
+        self.fields: Dict[str, Tuple["_Module", ast.AnnAssign]] = {}
+        self.ancestors: Set[int] = set()  # ids of the settings classes it extends
+
+
+class _Module:
+    """The classes and imports of one file."""
+
+    def __init__(self, path: str, tree: ast.AST) -> None:
+        self.path = path
+        self.tree = tree
+        self.classes: Dict[str, ast.ClassDef] = {}
+        self.names: Dict[str, Tuple[int, str, str]] = {}  # local name -> (level, module, name)
+        self.pydantic: Dict[str, bool] = {}  # spelling of BaseSettings -> is pydantic v1
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ClassDef):
+                self.classes[node.name] = node
+            elif isinstance(node, ast.ImportFrom):
+                for alias in node.names:
+                    bound = alias.asname or alias.name
+                    pydantic = node.module in ("pydantic", "pydantic_settings", "pydantic.v1")
+                    if node.level == 0 and pydantic and alias.name == "BaseSettings":
+                        self.pydantic[bound] = node.module != "pydantic_settings"
+                    else:
+                        self.names[bound] = (node.level, node.module or "", alias.name)
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name in ("pydantic", "pydantic_settings"):
+                        module = alias.asname or alias.name
+                        self.pydantic[module + ".BaseSettings"] = alias.name == "pydantic"
+
+
+class _Project:
+    def __init__(self, modules: Sequence[_Module]) -> None:
+        self.paths = {m.path: m for m in modules}
+        self.by_file: Dict[str, List[_Module]] = {}
+        for m in modules:
+            parts = m.path[:-3].split("/") if m.path.endswith(".py") else m.path.split("/")
+            if parts[-1] == "__init__" and len(parts) > 1:
+                parts = parts[:-1]
+            self.by_file.setdefault(parts[-1], []).append(m)
+        self.evaluated: Dict[int, _Class] = {}
+
+    def module(self, importer: _Module, level: int, dotted: str) -> Optional[_Module]:
+        """The scanned file an import names, if exactly one fits best."""
+        want = dotted.split(".") if dotted else []
+        if level:
+            here = importer.path.split("/")[:-1]
+            if level - 1 > len(here):
+                return None
+            stem = "/".join(here[: len(here) - (level - 1)] + want)
+            for path in (stem + ".py", (stem + "/" if stem else "") + "__init__.py"):
+                if path in self.paths:
+                    return self.paths[path]
+            return None
+        if not want:
+            return None
+        suffixes = ("/".join(want) + ".py", "/".join(want) + "/__init__.py")
+        found = [m for m in self.by_file.get(want[-1], ())
+                 if any(m.path == s or m.path.endswith("/" + s) for s in suffixes)]
+
+        def shared(m: _Module) -> int:
+            count = 0
+            for one, two in zip(m.path.split("/"), importer.path.split("/")):
+                if one != two:
+                    break
+                count += 1
+            return count
+
+        found.sort(key=shared, reverse=True)
+        if len(found) > 1 and shared(found[0]) == shared(found[1]):
+            return None
+        return found[0] if found else None
+
+    def find(self, module: _Module, name: str,
+             seen: Optional[Set[Tuple[str, str]]] = None) -> Optional[Tuple[_Module, ast.ClassDef]]:
+        """Where the class this file calls name is defined."""
+        if name in module.classes:
+            return module, module.classes[name]
+        seen = set() if seen is None else seen
+        if name not in module.names or (module.path, name) in seen:
+            return None
+        seen.add((module.path, name))
+        level, dotted, original = module.names[name]
+        target = self.module(module, level, dotted)
+        return self.find(target, original, seen) if target else None
+
+    def evaluate(self, module: _Module, node: ast.ClassDef) -> _Class:
+        """The fields and options of a class, including what it inherits."""
+        if id(node) in self.evaluated:
+            return self.evaluated[id(node)]
+        cls = self.evaluated[id(node)] = _Class()  # placeholder stops cycles
+        parents: List[_Class] = []
+        for base in node.bases:
+            dotted = _tail(base)
+            if isinstance(base, ast.Attribute) and isinstance(base.value, ast.Name):
+                dotted = base.value.id + "." + base.attr
+            if dotted in module.pydantic:
+                cls.settings, cls.v1 = True, module.pydantic[dotted]
+                continue
+            found = self.find(module, dotted)
+            if found and found[1] is not node:
+                parent = self.evaluate(*found)
+                parents.append(parent)
+                if parent.settings:
+                    cls.settings, cls.v1 = True, parent.v1
+                    cls.ancestors |= parent.ancestors | {id(found[1])}
+        for parent in reversed(parents):
+            cls.options.update(parent.options)
+            cls.fields.update(parent.fields)
+        cls.options.update(_options(node))
+        for stmt in node.body:
+            if not isinstance(stmt, ast.AnnAssign) or not isinstance(stmt.target, ast.Name):
+                continue
+            name = stmt.target.id
+            annotation = stmt.annotation
+            if isinstance(annotation, ast.Subscript):
+                annotation = annotation.value
+            if name.startswith("_") or name == "model_config" or _tail(annotation) == "ClassVar":
+                continue
+            cls.fields[name] = (module, stmt)
+        return cls
 
 
 def _tail(node: ast.AST) -> str:
@@ -54,60 +175,6 @@ def _options(node: ast.ClassDef) -> Dict[str, object]:
         if name in _OPTIONS:
             found[name] = _literal(value)
     return found
-
-
-def _settings_classes(tree: ast.AST) -> Tuple[Dict[str, _Class], Set[str]]:
-    """Classes deriving from BaseSettings in this file, and those used only as bases."""
-    bases: Dict[str, bool] = {}  # dotted name -> is pydantic v1
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.level == 0:
-            if node.module in ("pydantic", "pydantic_settings", "pydantic.v1"):
-                for alias in node.names:
-                    if alias.name == "BaseSettings":
-                        bases[alias.asname or alias.name] = node.module != "pydantic_settings"
-        elif isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name in ("pydantic", "pydantic_settings"):
-                    module = alias.asname or alias.name
-                    bases[module + ".BaseSettings"] = alias.name == "pydantic"
-    classes: Dict[str, _Class] = {}
-    parents: Set[str] = set()
-    if not bases:
-        return classes, parents
-    defs = sorted((n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)), key=lambda n: n.lineno)
-    for node in defs:
-        inherited: List[_Class] = []
-        v1: Optional[bool] = None
-        for base in node.bases:
-            dotted = _tail(base)
-            if isinstance(base, ast.Attribute) and isinstance(base.value, ast.Name):
-                dotted = base.value.id + "." + base.attr
-            if dotted in bases:
-                v1 = bases[dotted]
-            elif dotted in classes:
-                inherited.append(classes[dotted])
-                parents.add(dotted)
-                v1 = classes[dotted].v1
-        if v1 is None:
-            continue
-        cls = _Class(v1)
-        for parent in reversed(inherited):
-            cls.options.update(parent.options)
-            cls.fields.update(parent.fields)
-        cls.options.update(_options(node))
-        for stmt in node.body:
-            if not isinstance(stmt, ast.AnnAssign) or not isinstance(stmt.target, ast.Name):
-                continue
-            name = stmt.target.id
-            annotation = stmt.annotation
-            if isinstance(annotation, ast.Subscript):
-                annotation = annotation.value
-            if name.startswith("_") or name == "model_config" or _tail(annotation) == "ClassVar":
-                continue
-            cls.fields[name] = stmt
-        classes[node.name] = cls
-    called = {_tail(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
-    return classes, parents - called
 
 
 def _field_call(stmt: ast.AnnAssign) -> Tuple[Optional[ast.Call], Optional[ast.expr]]:
@@ -178,18 +245,39 @@ def _read(cls: _Class, name: str, stmt: ast.AnnAssign, path: str) -> Read:
                 nested=delimiter if isinstance(delimiter, str) and delimiter else None)
 
 
-def settings_reads(tree: ast.AST, path: str) -> List[Read]:
-    classes, only_bases = _settings_classes(tree)
-    reads: List[Read] = []
-    for class_name, cls in classes.items():
-        if class_name in only_bases:
+def settings_reads(files: Sequence[Tuple[str, ast.AST]]) -> List[Read]:
+    """Reads declared by the settings classes in these (path, tree) files."""
+    modules = [_Module(path, tree) for path, tree in files]
+    if not any(m.pydantic for m in modules):
+        return []
+    project = _Project(modules)
+    found: List[Tuple[_Module, ast.ClassDef, _Class]] = []
+    for module in modules:
+        for node in module.classes.values():
+            cls = project.evaluate(module, node)
+            if cls.settings:
+                found.append((module, node, cls))
+
+    # A base whose subclasses change the prefix is only read under its own
+    # names if something creates it.
+    reprefixed: Set[int] = set()
+    for _, _, cls in found:
+        for _, node, parent in found:
+            if id(node) in cls.ancestors and \
+                    cls.options.get("env_prefix") != parent.options.get("env_prefix"):
+                reprefixed.add(id(node))
+    called = {_tail(n.func) for m in modules for n in ast.walk(m.tree) if isinstance(n, ast.Call)}
+
+    reads: Dict[Read, None] = {}  # inherited fields repeat; keep one of each
+    for _, node, cls in found:
+        if id(node) in reprefixed and node.name not in called:
             continue
-        for name, stmt in cls.fields.items():
-            annotation = stmt.annotation
-            if _tail(annotation) in classes:
+        for name, (module, stmt) in cls.fields.items():
+            nested = project.find(module, _tail(stmt.annotation))
+            if nested and project.evaluate(*nested).settings:
                 continue  # a nested settings class reads its own variables
-            reads.append(_read(cls, name, stmt, path))
-    return reads
+            reads[_read(cls, name, stmt, module.path)] = None
+    return list(reads)
 
 
 def resolve_names(reads: Sequence[Read], documented: Sequence[str]) -> List[Read]:

@@ -85,7 +85,7 @@ The same problem at several read sites is reported once, with a count of the oth
 ## Limits
 
 - Reads are matched by pattern in JavaScript and Go, so a read built from a variable is not seen.
-- Settings classes are recognised when they derive from `BaseSettings` directly or through a class in the same file. A class whose settings base is imported from another file is not seen, and neither are `_env_prefix` passed at construction or custom settings sources. A nested settings class defined in another file shows up as one variable under the field's name. A prefix or alias that is not a literal, or an `alias_generator`, makes the field a dynamic read.
+- Settings classes and the classes they inherit fields from (other settings classes and mixins) are followed across scanned files through plain `from ... import` lines. A base reached another way (`import pkg.base`, `*` imports, installed packages, or a module path that fits two files equally well) is not seen. Neither are `_env_prefix` passed at construction or custom settings sources. A prefix or alias that is not a literal, or an `alias_generator`, makes the field a dynamic read.
 - pydantic 1 also treats an unannotated class attribute (`port = 8000`) as a field. Those are not seen.
 - Names other frameworks read for you are not seen.
 - Compose files are read line by line, not with a full YAML parser. YAML aliases and merge keys are not expanded: names passed through by a block that is only pulled in with `*name` or `<<: *name` (for example an `x-env: &name` list) are missed, though `$X` inside it is still found. An anchor written directly on `environment:` or `args:` is read. `include` and `extends` targets are only seen if they are inside the scanned directory under a Compose file name.

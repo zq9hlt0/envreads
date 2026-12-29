@@ -145,11 +145,15 @@ class _PyVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-def scan_python(path: str, text: str) -> List[Read]:
-    tree = ast.parse(text, filename=path)
+def _direct_reads(path: str, tree: ast.AST) -> List[Read]:
     visitor = _PyVisitor(path)
     visitor.visit(tree)
-    return visitor.reads + settings_reads(tree, path)
+    return visitor.reads
+
+
+def scan_python(path: str, text: str) -> List[Read]:
+    tree = ast.parse(text, filename=path)
+    return _direct_reads(path, tree) + settings_reads([(path, tree)])
 
 
 # ---------------------------------------------------------------- JS / TS
@@ -219,6 +223,7 @@ def scan_reads(root: str, excludes: Sequence[str] = DEFAULT_EXCLUDES,
     """Return (reads, number of files scanned). Unparseable Python files are appended to skipped."""
     reads: List[Read] = []
     count = 0
+    trees: List[Tuple[str, ast.AST]] = []  # settings classes can span files
     base = os.path.abspath(root)
     rel_base = base if os.path.isdir(base) else os.path.dirname(base)
     for path in iter_source_files(root, excludes):
@@ -228,7 +233,9 @@ def scan_reads(root: str, excludes: Sequence[str] = DEFAULT_EXCLUDES,
         count += 1
         if ext in PY_EXT:
             try:
-                reads.extend(scan_python(rel, text))
+                tree = ast.parse(text, filename=rel)
+                trees.append((rel, tree))
+                reads.extend(_direct_reads(rel, tree))
             except SyntaxError:
                 if skipped is not None:
                     skipped.append(rel)
@@ -238,4 +245,5 @@ def scan_reads(root: str, excludes: Sequence[str] = DEFAULT_EXCLUDES,
             reads.extend(scan_go(rel, text))
         elif is_compose_file(os.path.basename(path)):
             reads.extend(scan_compose(rel, text))
+    reads.extend(settings_reads(trees))
     return reads, count
