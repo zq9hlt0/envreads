@@ -1,5 +1,6 @@
 import os
 import tempfile
+import sys
 import unittest
 
 from envreads.check import run
@@ -260,6 +261,30 @@ class Checks(unittest.TestCase):
         r = run(root)
         self.assertEqual(r.skipped, ["bad.py"])
         self.assertEqual(self.kinds(r), [("undocumented", "A")])
+
+    def test_unparenthesized_except_is_parsed(self):
+        source = (
+            "import os\n"
+            "try:\n    pass\n"
+            "except ValueError, KeyError:  # a, b:\n    os.getenv('A')\n"
+            "try:\n    pass\n"
+            "except OSError, \\\n        TypeError:\n    pass\n"
+            "text = 'except A, B:'\n"
+            "os.getenv('B', 'except A, B:')\n"
+        )
+        report = run(project({"app.py": source}))
+        self.assertEqual(report.skipped, [])
+        self.assertEqual(self.kinds(report), [("undocumented", "A"), ("undocumented", "B")])
+
+    @unittest.skipIf(sys.version_info < (3, 11), "except* needs Python 3.11")
+    def test_unparenthesized_except_group_is_parsed(self):
+        source = "import os\ntry:\n    pass\nexcept* errors.First, pick({1: 2}, 3):\n    os.getenv('A')\n"
+        report = run(project({"app.py": source}))
+        self.assertEqual((report.skipped, self.kinds(report)), ([], [("undocumented", "A")]))
+
+    def test_other_syntax_errors_after_bare_except_still_skip(self):
+        source = "try:\n    pass\nexcept A, B:\n    pass\ndef (:\n"
+        self.assertEqual(run(project({"bad.py": source})).skipped, ["bad.py"])
 
     def test_default_with_empty_example_is_not_mismatch(self):
         root = project({"app.py": "import os\nos.getenv('A', 'x')\n", ".env.example": "A=\n"})

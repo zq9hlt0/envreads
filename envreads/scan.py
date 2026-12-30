@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import ast
+import io
 import os
 import re
+import tokenize
 from bisect import bisect_right
 from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 
@@ -427,8 +429,65 @@ def _project_reads(trees: Sequence[Tuple[str, ast.AST]]) -> List[Read]:
     return [read for path, _ in trees for read in visitors[path].reads]
 
 
+def parse_python(text: str, filename: str) -> ast.Module:
+    """ast.parse, also accepting Python 3.14's "except A, B:" on older interpreters."""
+    try:
+        return ast.parse(text, filename=filename)
+    except SyntaxError as error:
+        rewritten = _parenthesize_excepts(text)
+        if rewritten is None:
+            raise
+        try:
+            return ast.parse(rewritten, filename=filename)
+        except SyntaxError:
+            raise error from None
+
+
+def _parenthesize_excepts(text: str) -> Optional[str]:
+    """Add brackets around bare exception lists. Line numbers do not change.
+
+    Working on tokens leaves strings and comments alone. None if nothing to do.
+    """
+    inserts: List[Tuple[Tuple[int, int], str]] = []
+    start = end = None
+    after_except = comma = named = False
+    depth = 0
+    try:
+        for token in tokenize.generate_tokens(io.StringIO(text).readline):
+            if token.type == tokenize.NAME and token.string == "except":
+                after_except, start, comma, named, depth = True, None, False, False, 0
+                continue
+            if not after_except or token.type in (tokenize.NL, tokenize.COMMENT):
+                continue
+            if start is None:
+                if token.string == "*":
+                    continue
+                start = token.start
+            if token.string in ("(", "[", "{"):
+                depth += 1
+            elif token.string in (")", "]", "}"):
+                depth -= 1
+            elif depth == 0 and token.string == ",":
+                comma = True
+            elif depth == 0 and token.string == "as":
+                named = True
+            elif depth == 0 and token.string == ":":
+                if comma and not named:
+                    inserts += [(start, "("), (end, ")")]
+                after_except = False
+            end = token.end
+    except (tokenize.TokenError, SyntaxError):
+        return None
+    if not inserts:
+        return None
+    lines = text.split("\n")
+    for (row, column), bracket in reversed(inserts):
+        lines[row - 1] = lines[row - 1][:column] + bracket + lines[row - 1][column:]
+    return "\n".join(lines)
+
+
 def scan_python(path: str, text: str) -> List[Read]:
-    tree = ast.parse(text, filename=path)
+    tree = parse_python(text, path)
     return _direct_reads(path, tree) + settings_reads([(path, tree)])
 
 
@@ -819,7 +878,7 @@ def scan_reads(root: str, excludes: Sequence[str] = DEFAULT_EXCLUDES,
         count += 1
         if ext in PY_EXT:
             try:
-                tree = ast.parse(text, filename=rel)
+                tree = parse_python(text, rel)
                 trees.append((rel, tree))
             except SyntaxError:
                 if skipped is not None:
