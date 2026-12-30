@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import os
 import re
+from bisect import bisect_right
 from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 
 from .compose import is_compose_file, scan_compose
@@ -427,6 +428,136 @@ def _js_comment_line(line: str) -> bool:
     return s.startswith("//") or s.startswith("*") or s.startswith("/*")
 
 
+# const { A, B = "x", C: c } = process.env
+_JS_ENV_ASSIGN = re.compile(
+    r"=\s*(?:process\.env|import\.meta\.env)(?![A-Za-z0-9_$]|\s*(?:\?\.|\.|\[))")
+_JS_PATTERN_START = re.compile(r"(?:\b(?:const|let|var)\s*|[(,]\s*)(?=\{)")
+_JS_PATTERN_LIMIT = 4000  # characters; longer than any destructuring list
+_JS_ANNOTATED = re.compile(r"\}\s*:")
+_JS_COMMENT = re.compile(r"[^\S\n]*(?://|/\*|\*)")
+_JS_KEY = re.compile(
+    r"(?:\[\s*)?(['\"])((?:(?!\1).)*)\1(?:\s*\])?(?=\s*(?::|=|$))"
+    r"|([A-Za-z_$][A-Za-z0-9_$]*)(?=\s*(?::|=|$))")
+_JS_KEY_DEFAULT = re.compile(
+    r"(?:\s*:\s*[A-Za-z_$][A-Za-z0-9_$]*)?\s*=\s*(['\"`])((?:\\.|(?!\1)[^\\])*)\1\s*$")
+
+
+def _js_scan(text: str, start: int, stop: str, limit: int) -> Tuple[int, List[Tuple[int, str]]]:
+    """Walk from start to the first stop character outside brackets and strings.
+
+    Returns (its index or -1, the comma-separated parts as (offset, code)),
+    with comments removed from the code.
+    """
+    parts: List[Tuple[int, str]] = []
+    code: List[str] = []
+    first, depth, i = -1, 0, start
+    while i < limit:
+        c = text[i]
+        if text.startswith("//", i):
+            end = text.find("\n", i)
+            i = limit if end < 0 else end
+            continue
+        if text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            i = limit if end < 0 else end + 2
+            code.append(" ")
+            continue
+        if depth == 0 and c == stop and not text.startswith("=>", i):
+            parts.append((first, "".join(code).strip()))
+            return i, parts
+        if first < 0 and not c.isspace():
+            first = i
+        if c in "'\"`":
+            end = i + 1
+            while end < limit and text[end] != c:
+                end += 2 if text[end] == "\\" else 1
+            code.append(text[i:end + 1])
+            i = end + 1
+            continue
+        if c in "{[(":
+            depth += 1
+        elif c in "}])":
+            depth -= 1
+            if depth < 0:
+                break
+        if c == "," and depth == 0:
+            parts.append((first, "".join(code).strip()))
+            code, first = [], -1
+        else:
+            code.append(c)
+        i += 1
+    return -1, parts
+
+
+def _js_one_type(annotation: str) -> bool:
+    """False when a comma ends the annotation first: `{ a }: Props, env = process.env`."""
+    depth = 0
+    for i, c in enumerate(annotation):
+        if c in "{[(<":
+            depth += 1
+        elif c in "}])" or (c == ">" and annotation[i - 1:i] != "="):
+            depth -= 1
+        elif c in ",;" and depth <= 0:
+            return False
+    return True
+
+
+def _js_commented(text: str, starts: List[int], at: int) -> bool:
+    """Whether the line holding offset at is a comment line. starts: offset of each line."""
+    return _JS_COMMENT.match(text, starts[bisect_right(starts, at) - 1]) is not None
+
+
+def _js_pattern(text: str, starts: List[int], assign: int,
+                seen: Dict[int, Tuple[int, List[Tuple[int, str]]]]) -> List[Tuple[int, str]]:
+    """The entries of the { ... } that the '=' at assign destructures into, if any."""
+    low = max(0, assign - _JS_PATTERN_LIMIT)
+    before = text[low:assign].rstrip()
+    if not before.endswith("}") and not _JS_ANNOTATED.search(before):
+        return []  # `env = process.env`, the usual case: nothing to look for
+    for m in _JS_PATTERN_START.finditer(text, low, assign):  # outermost first
+        if _js_commented(text, starts, m.start()):
+            continue
+        start = m.end() + 1
+        if start not in seen:  # where a brace closes does not depend on the '='
+            seen[start] = _js_scan(text, start, "}", min(len(text), start + _JS_PATTERN_LIMIT))
+        close, parts = seen[start]
+        if not 0 <= close < assign:
+            continue
+        rest = text[close + 1:assign].lstrip()
+        if rest.startswith(":"):  # a TypeScript annotation
+            start = assign - len(rest) + 1
+            if (_js_scan(text, start, "=", assign + 1)[0] != assign
+                    or not _js_one_type(text[start:assign])):
+                continue
+        elif rest:
+            continue
+        return parts
+    return []
+
+
+def _js_destructured(path: str, text: str) -> List[Read]:
+    reads: List[Read] = []
+    seen: Dict[int, Tuple[int, List[Tuple[int, str]]]] = {}
+    starts = [0] + [m.end() for m in re.finditer("\n", text)]
+    for assign in _JS_ENV_ASSIGN.finditer(text):
+        if _js_commented(text, starts, assign.start()):
+            continue
+        for offset, entry in _js_pattern(text, starts, assign.start(), seen):
+            if not entry:
+                continue
+            lineno = bisect_right(starts, offset)
+            key = _JS_KEY.match(entry)
+            if key is None:  # ...rest or [computed]
+                reads.append(Read(None, path, lineno, False))
+                continue
+            d = _JS_KEY_DEFAULT.match(entry, key.end())
+            if d and d.group(1) == "`" and "${" in d.group(2):
+                d = None
+            name = key.group(2) if key.group(3) is None else key.group(3)
+            reads.append(Read(name, path, lineno, False, d.group(2) if d else None, bool(d)))
+    return reads
+
+
 def scan_js(path: str, text: str) -> List[Read]:
     reads: List[Read] = []
     for lineno, line in enumerate(text.splitlines(), 1):
@@ -448,7 +579,7 @@ def scan_js(path: str, text: str) -> List[Read]:
         for m in _JS_ANY_BRACKET.finditer(line):
             if not any(a <= m.start() < b for a, b in covered):
                 reads.append(Read(None, path, lineno, False))
-    return reads
+    return reads + _js_destructured(path, text)
 
 
 # ---------------------------------------------------------------- Go

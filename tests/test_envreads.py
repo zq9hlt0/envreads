@@ -67,6 +67,54 @@ class JsReads(unittest.TestCase):
     def test_prefix_not_matched(self):
         self.assertEqual(scan_js("a.js", "const a = process.environment.A;\n"), [])
 
+    def read(self, source):
+        return [(r.name, r.line, r.default) for r in scan_js("a.ts", source)]
+
+    def test_destructuring(self):
+        self.assertEqual(
+            self.read('const { API_KEY, PORT = "3000" } = process.env;\n'),
+            [("API_KEY", 1, None), ("PORT", 1, "3000")])
+        self.assertEqual(
+            self.read("export let {\n  A: a, // one, {\n  /* B, */\n  C: c = 'x,}',\n"
+                      "  'D': d,\n  E = `y`,\n} = import.meta.env\n"),
+            [("A", 2, None), ("C", 4, "x,}"), ("D", 5, None), ("E", 6, "y")])
+
+    def test_destructuring_other_forms(self):
+        for source in ("const { A }: { A: string } = process.env;",
+                       "var {A}: NodeJS.ProcessEnv=process.env",
+                       "({ A } = process.env);",
+                       "function f(x, { A } = process.env) {}",
+                       "const { A } = process.env as Env;",
+                       "const { A } = process.env || {};",
+                       "const { A }: Record<string, string> = process.env;",
+                       "const { A }: Partial<Record<K, () => void>> = process.env;"):
+            with self.subTest(source=source):
+                self.assertEqual(self.read(source), [("A", 1, None)])
+
+    def test_destructuring_defaults_that_are_not_one_string(self):
+        self.assertEqual(
+            self.read("const { A = 3000, B = f({ x: 1 }, 2), C = 'a' + b, D = `p${q}` } = process.env"),
+            [("A", 1, None), ("B", 1, None), ("C", 1, None), ("D", 1, None)])
+
+    def test_destructuring_rest_and_computed_keys_are_dynamic(self):
+        self.assertEqual(self.read("const { A, [key]: b, ...rest } = process.env"),
+                         [("A", 1, None), (None, 1, None), (None, 1, None)])
+
+    def test_destructuring_something_else_is_not_a_read(self):
+        for source in ("const { A } = config;",
+                       "const { A } = process.environment;",
+                       "// const { A } = process.env;",
+                       " * const { A } = process.env;",
+                       "const o = { A: 1 }, env = process.env;",
+                       "const { A } = x, env = process.env;",
+                       "function f({ A }: Props, env = process.env) {}",
+                       "(o: { b: string }, { A }: P, env: NodeJS.ProcessEnv = process.env) => 1",
+                       "if (x == process.env) {}"):
+            with self.subTest(source=source):
+                self.assertEqual(self.read(source), [])
+        self.assertEqual(self.read("const { length } = process.env.A;"), [("A", 1, None)])
+        self.assertEqual(self.read("const { length } = process.env['A'];"), [("A", 1, None)])
+
 
 class GoReads(unittest.TestCase):
     def test_forms(self):
