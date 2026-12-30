@@ -115,6 +115,58 @@ class JsReads(unittest.TestCase):
         self.assertEqual(self.read("const { length } = process.env.A;"), [("A", 1, None)])
         self.assertEqual(self.read("const { length } = process.env['A'];"), [("A", 1, None)])
 
+    def names(self, source):
+        return [(r.name, r.line, r.default) for r in scan_js("a.ts", source)]
+
+    def test_reads_through_a_const_alias(self):
+        source = ("const env = process.env;\n"
+                  "export const url = env.API_URL;\n"
+                  "const port = env['PORT'] ?? '3000', x = env?.X, y = env[key];\n"
+                  "const { A, B: b = 'two' } = env;\n"
+                  "const t = `http://${env.HOST}/`;\n"
+                  "spawn(cmd, { env }); log(env, env.Y);\n"
+                  "if (env) { env.Z }\n")
+        self.assertEqual(sorted(self.names(source), key=str), sorted([
+            ("API_URL", 2, None), ("PORT", 3, "3000"), ("X", 3, None), (None, 3, None),
+            ("A", 4, None), ("B", 4, "two"), ("HOST", 5, None), ("Y", 6, None),
+            ("Z", 7, None)], key=str))
+
+    def test_alias_forms(self):
+        for source in ("export const e: NodeJS.ProcessEnv = process.env\ne.A",
+                       "const meta = import.meta.env;\nmeta.A",
+                       "function f() {\n  const env = process.env || {};\n  return env.A }",
+                       "function f() { const env = process.env; env.A }\n"
+                       "function g() { const env = process.env }"):
+            with self.subTest(source=source):
+                self.assertEqual([n for n, _, _ in self.names(source)], ["A"])
+
+    def test_alias_ends_with_its_block(self):
+        source = ("function f() {\n  const env = process.env; // }\n  g('}', /}/, `}`)\n"
+                  "  return env.A\n}\nfunction h() { return env.B }\n")
+        self.assertEqual(self.names(source), [("A", 4, None)])
+
+    def test_alias_is_not_followed_when_the_name_is_bound_again(self):
+        for again in ("export default { fetch(req, env) { return env.KV } }",
+                      "const f = (env: Env) => env.KV",
+                      "const f = env => env.KV",
+                      "function f({ env }) { return env.KV }",
+                      "const f = ({ env }: Ctx) => env.KV",
+                      "function f() { const { env } = ctx; return env.KV }",
+                      "function f() { let env = {}; return env.KV }",
+                      "try {} catch (env) { env.KV }"):
+            with self.subTest(again=again):
+                self.assertEqual(self.names("const env = process.env;\n" + again), [])
+
+    def test_not_an_alias(self):
+        for source in ("const env = process.env.NODE_ENV;\nenv.length",
+                       "let env = process.env;\nenv = other;\nenv.A",
+                       "// const env = process.env;\nenv.A",
+                       "const s = 'const env = process.env';\nenv.A",
+                       "function f() { const env = process.env }\n<p>a // }</p>;\nenv.A",
+                       "const env = process.env;\nconfig.env.A; env.toString(); 'env.B'; // env.C"):
+            with self.subTest(source=source):
+                self.assertEqual([n for n, _, _ in self.names(source) if n != "NODE_ENV"], [])
+
 
 class GoReads(unittest.TestCase):
     def test_forms(self):

@@ -535,11 +535,11 @@ def _js_pattern(text: str, starts: List[int], assign: int,
     return []
 
 
-def _js_destructured(path: str, text: str) -> List[Read]:
+def _js_destructured(path: str, text: str, assigns: Iterable["re.Match[str]"]) -> List[Read]:
     reads: List[Read] = []
     seen: Dict[int, Tuple[int, List[Tuple[int, str]]]] = {}
     starts = [0] + [m.end() for m in re.finditer("\n", text)]
-    for assign in _JS_ENV_ASSIGN.finditer(text):
+    for assign in assigns:
         if _js_commented(text, starts, assign.start()):
             continue
         for offset, entry in _js_pattern(text, starts, assign.start(), seen):
@@ -555,6 +555,185 @@ def _js_destructured(path: str, text: str) -> List[Read]:
                 d = None
             name = key.group(2) if key.group(3) is None else key.group(3)
             reads.append(Read(name, path, lineno, False, d.group(2) if d else None, bool(d)))
+    return reads
+
+
+# ---------------------------------------- const env = process.env
+
+_JS_ALIAS = re.compile(
+    r"\bconst\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=;\n]*)?=\s*(?:process\.env|import\.meta\.env)"
+    r"(?![A-Za-z0-9_$]|\s*(?:\?\.|\.|\[))")
+_JS_TOKEN = re.compile(r"//|/\*|['\"`/{}]")
+_JS_REGEX = re.compile(r"/(?![*/>])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\[\n])+/")
+_JS_BEFORE_REGEX = re.compile(r"(?:^|[(,=:\[!&|?{};+\-*%>~^]|\b(?:return|typeof|case))[ \t]*$")
+
+
+def _js_code(text: str) -> str:
+    """text with comments and the contents of strings and regexes blanked out.
+
+    Offsets and newlines are kept, and so is the code inside `${...}`.
+    """
+    out = list(text)
+
+    def blank(a: int, b: int) -> None:
+        out[a:b] = [c if c == "\n" else " " for c in out[a:b]]
+
+    def template(i: int) -> int:  # from inside a template to past its end or a ${
+        j = i
+        while j < len(text) and text[j] != "`":
+            if text.startswith("${", j):
+                braces.append(True)
+                blank(i, j)
+                return j + 2
+            j += 2 if text[j] == "\\" else 1
+        blank(i, j)
+        return j + 1
+
+    braces: List[bool] = []  # open braces; True for a ${ inside a template
+    i = 0
+    while True:
+        m = _JS_TOKEN.search(text, i)
+        if m is None:
+            return "".join(out)
+        token, i = m.group(), m.end()
+        if token == "//":
+            end = text.find("\n", i)
+            end = len(text) if end < 0 else end
+            blank(m.start(), end)
+            i = end
+        elif token == "/*":
+            end = text.find("*/", i)
+            end = len(text) if end < 0 else end + 2
+            blank(m.start(), end)
+            i = end
+        elif token in ("'", '"'):
+            j = i
+            while j < len(text) and text[j] not in (token, "\n"):
+                j += 2 if text[j] == "\\" else 1
+            if j < len(text) and text[j] == token:  # else an apostrophe in JSX text
+                blank(i, j)
+                i = j + 1
+        elif token == "`":
+            i = template(i)
+        elif token == "/":
+            line = text[text.rfind("\n", 0, m.start()) + 1:m.start()]
+            regex = _JS_REGEX.match(text, m.start())
+            if regex and _JS_BEFORE_REGEX.search(line[-12:]):
+                blank(i, regex.end() - 1)
+                i = regex.end()
+        elif token == "{":
+            braces.append(False)
+        elif braces and braces.pop():
+            i = template(i)
+
+
+def _js_block_end(code: str, at: int) -> int:
+    """Where the block holding offset at closes; the end of the file at top level."""
+    depth = 0
+    for m in re.compile(r"[{}]").finditer(code, at):
+        depth += 1 if m.group() == "{" else -1
+        if depth < 0:
+            return m.start()
+    return len(code)
+
+
+def _js_block_start(code: str, at: int) -> int:
+    """Where the block holding offset at opens; 0 at top level."""
+    depth = 0
+    for i in range(at - 1, -1, -1):
+        if code[i] == "}":
+            depth += 1
+        elif code[i] == "{":
+            if not depth:
+                # keep the parameter list of a function body in view
+                return code.rfind("\n", 0, i) + 1
+            depth -= 1
+    return 0
+
+
+def _js_closing(code: str, at: int) -> int:
+    """The offset of the bracket that closes the one around offset at, or -1."""
+    depth = 0
+    for m in re.compile(r"[(){}\[\]]").finditer(code, at):
+        depth += 1 if m.group() in "([{" else -1
+        if depth < 0:
+            return m.start()
+    return -1
+
+
+def _js_rebound(code: str, name: str, start: int, end: int, aliases: Set[int]) -> bool:
+    """Whether something else in code[start:end] may bind name again.
+
+    This errs towards yes: the alias is then left alone, as if it were not one.
+    """
+    word = r"(?<![A-Za-z0-9_$.])" + re.escape(name) + r"(?![A-Za-z0-9_$])"
+    for m in re.compile(word).finditer(code, start, end):
+        before = code[max(start, m.start() - 40):m.start()].rstrip()
+        after = code[m.end():m.end() + 40].lstrip()
+        if re.search(r"\b(?:const|let|var|function|class|import)$", before):
+            if m.start() not in aliases:
+                return True
+            continue
+        if after.startswith("=>"):
+            return True
+        if after[:1] in (".", "[") or after.startswith("?."):
+            continue
+        # a parameter, or a name taken out of a pattern
+        at = m.end()
+        while True:
+            close = _js_closing(code, at)
+            if close < 0:
+                break
+            tail = code[close + 1:close + 120].lstrip()
+            if code[close] == ")":
+                head = code[max(0, code.rfind("\n", 0, m.start()) - 80):m.start()]
+                if (re.match(r"(?:=>|\{|:[^;\n=]*(?:=>|\{))", tail)
+                        and not re.search(r"\b(?:if|while|switch)\s*\([^()]*$", head)):
+                    return True
+                break
+            if tail.startswith("=") and not tail.startswith(("==", "=>")):
+                return True  # { env } = ... or [env] = ...
+            at = close + 1
+            if not tail.startswith((",", "}", "]", ")", ":")):
+                break
+    return False
+
+
+def _js_aliased(path: str, text: str) -> List[Read]:
+    """Reads through `const env = process.env`, within the block that declares it."""
+    if not _JS_ALIAS.search(text):
+        return []
+    code = _js_code(text)
+    if code.count("{") != code.count("}"):
+        return []  # JSX text can mislead the blanking; block ends would be guesses
+    found = list(_JS_ALIAS.finditer(code))
+    declared = {m.start(1) for m in found}
+    starts = [0] + [m.end() for m in re.finditer("\n", text)]
+    reads: List[Read] = []
+    covered: Set[int] = set()
+    for alias in found:
+        name, start = alias.group(1), alias.end()
+        end = _js_block_end(code, start)
+        if _js_rebound(code, name, _js_block_start(code, alias.start()), end, declared):
+            continue
+        word = r"(?<![A-Za-z0-9_$])(?<![^.]\.)(?<!^\.)" + re.escape(name)
+        use = re.compile(word + r"(?:\s*(?:\?\.|\.)\s*(" + _NAME + r")(?![A-Za-z0-9_$]|\s*\()"
+                         r"|\s*(?:\?\.)?\[)")
+        for m in use.finditer(code, start, end):
+            if m.start() in covered:
+                continue
+            covered.add(m.start())
+            line, key, after = bisect_right(starts, m.start()), m.group(1), m.end()
+            if key is None:
+                literal = re.compile(r"\s*(['\"`])((?:(?!\1).)*)\1\s*\]").match(text, after)
+                if literal is None or "${" in literal.group(2):
+                    reads.append(Read(None, path, line, False))
+                    continue
+                key, after = literal.group(2), literal.end()
+            d = _JS_DEFAULT.match(text, after)
+            reads.append(Read(key, path, line, False, d.group(2) if d else None, bool(d)))
+        assign = re.compile(r"=\s*" + re.escape(name) + r"(?![A-Za-z0-9_$]|\s*(?:\?\.|\.|\[|\())")
+        reads += _js_destructured(path, text, assign.finditer(code, start, end))
     return reads
 
 
@@ -579,7 +758,8 @@ def scan_js(path: str, text: str) -> List[Read]:
         for m in _JS_ANY_BRACKET.finditer(line):
             if not any(a <= m.start() < b for a, b in covered):
                 reads.append(Read(None, path, lineno, False))
-    return reads + _js_destructured(path, text)
+    return (reads + _js_destructured(path, text, _JS_ENV_ASSIGN.finditer(text))
+            + _js_aliased(path, text))
 
 
 # ---------------------------------------------------------------- Go
