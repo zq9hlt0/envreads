@@ -291,6 +291,56 @@ def settings_reads(files: Sequence[Tuple[str, ast.AST]]) -> List[Read]:
     return list(reads)
 
 
+def _defined(tree: ast.AST) -> Set[str]:
+    """Names a file binds itself at top level, which hide an imported one."""
+    names: Set[str] = set()
+    for node in getattr(tree, "body", []):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, ast.Assign):
+            names.update(t.id for t in node.targets if isinstance(t, ast.Name))
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            names.update(a.asname or a.name for a in node.names if a.name != "*")
+    return names
+
+
+def imported_names(files: Sequence[Tuple[str, ast.AST]],
+                   own: Dict[str, Set[str]]) -> Dict[str, Set[str]]:
+    """The names each file gets by importing them from a file that has them.
+
+    own maps a path to the names it has directly. Follows `from x import name`
+    and `from x import *` through any number of the scanned files.
+    """
+    shared: Dict[str, Set[str]] = {}
+    if not any(own.values()):
+        return shared
+    modules = [_Module(path, tree) for path, tree in files]
+    project = _Project(modules)
+    links: List[Tuple[str, str, str, str]] = []  # (importer, source, name there, name here)
+    for module in modules:
+        for bound, bindings in module.names.items():
+            for _, target in bindings:
+                if isinstance(target, tuple):
+                    level, dotted, original = target
+                    source = project.module(module, level, dotted)
+                    if source:
+                        links.append((module.path, source.path, original, bound))
+    hidden = {path: _defined(tree) for path, tree in files}
+    changed = True
+    while changed:
+        changed = False
+        for importer, source, original, bound in links:
+            there = own.get(source, set()) | shared.get(source, set())
+            if original == "*":
+                got = there - hidden[importer]
+            else:
+                got = {bound} if original in there else set()
+            if not got <= shared.get(importer, set()):
+                shared.setdefault(importer, set()).update(got)
+                changed = True
+    return shared
+
+
 def resolve_names(reads: Sequence[Read], documented: Sequence[str]) -> List[Read]:
     """Give settings reads the spelling the documenting files use.
 

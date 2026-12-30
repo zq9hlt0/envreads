@@ -9,7 +9,7 @@ from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tupl
 
 from .compose import is_compose_file, scan_compose
 from .model import Read
-from .settings import settings_reads
+from .settings import imported_names, settings_reads
 
 DEFAULT_EXCLUDES = (
     ".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", "venv", "env",
@@ -50,6 +50,9 @@ class _PyVisitor(ast.NodeVisitor):
         self.os_names: Set[str] = set()  # names bound to the os module
         self.environ_names: Set[str] = set()  # names bound to os.environ
         self.getenv_names: Set[str] = set()  # names bound to os.getenv
+        self.decouple_names: Set[str] = set()  # names bound to the decouple module
+        self.config_names: Set[str] = set()  # names that call into python-decouple
+        self.factory_names: Set[str] = set()  # names bound to Config or AutoConfig
         self.reads: List[Read] = []
 
     # -- imports
@@ -57,6 +60,8 @@ class _PyVisitor(ast.NodeVisitor):
         for alias in node.names:
             if alias.name == "os":
                 self.os_names.add(alias.asname or "os")
+            elif alias.name == "decouple":
+                self.decouple_names.add(alias.asname or "decouple")
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         if node.module == "os" and node.level == 0:
@@ -66,6 +71,25 @@ class _PyVisitor(ast.NodeVisitor):
                     self.environ_names.add(bound)
                 elif alias.name == "getenv":
                     self.getenv_names.add(bound)
+        elif node.module == "decouple" and node.level == 0:
+            for alias in node.names:
+                if alias.name == "config":
+                    self.config_names.add(alias.asname or "config")
+                elif alias.name in ("Config", "AutoConfig"):
+                    self.factory_names.add(alias.asname or alias.name)
+
+    def _bind_config(self, value: Optional[ast.expr], targets: Sequence[ast.expr]) -> None:
+        if isinstance(value, ast.Call) and self._is_decouple(value.func, self.factory_names,
+                                                             ("Config", "AutoConfig")):
+            self.config_names.update(t.id for t in targets if isinstance(t, ast.Name))
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        self.generic_visit(node)
+        self._bind_config(node.value, node.targets)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        self.generic_visit(node)
+        self._bind_config(node.value, [node.target])
 
     # -- helpers
     def _is_environ(self, node: ast.AST) -> bool:
@@ -87,6 +111,35 @@ class _PyVisitor(ast.NodeVisitor):
             and isinstance(node.value, ast.Name)
             and node.value.id in self.os_names
         )
+
+    def _is_decouple(self, node: ast.AST, names: Set[str], attrs: Tuple[str, ...]) -> bool:
+        if isinstance(node, ast.Name):
+            return node.id in names
+        return (
+            isinstance(node, ast.Attribute)
+            and node.attr in attrs
+            and isinstance(node.value, ast.Name)
+            and node.value.id in self.decouple_names
+        )
+
+    def _add_config(self, node: ast.Call) -> None:
+        """config("X", default=..., cast=...) raises when X is unset and has no default."""
+        args = [a for a in node.args if not isinstance(a, ast.Starred)]
+        keywords = {kw.arg: kw.value for kw in node.keywords}
+        name_node = args[0] if args else keywords.get("option")
+        if name_node is None:
+            return
+        default_node = args[1] if len(args) > 1 else keywords.get("default")
+        # **kwargs may carry a default, so do not call such a read required.
+        required = default_node is None and None not in keywords
+        number = (isinstance(default_node, ast.Constant)
+                  and type(default_node.value) in (int, float))
+        default = None if default_node is None else self._default_text(default_node)
+        cast = args[2] if len(args) > 2 else keywords.get("cast")
+        if isinstance(cast, ast.Name) and cast.id == "bool":
+            default = None  # "False", "0" and "off" all mean the same here
+        self.reads.append(Read(self._literal_name(name_node), self.path, node.lineno, required,
+                               default, default_node is not None, number=number))
 
     @staticmethod
     def _literal_name(node: ast.AST) -> Optional[str]:
@@ -121,7 +174,9 @@ class _PyVisitor(ast.NodeVisitor):
         is_get = (
             isinstance(func, ast.Attribute) and func.attr == "get" and self._is_environ(func.value)
         )
-        if is_get or self._is_getenv(func):
+        if self._is_decouple(func, self.config_names, ("config",)):
+            self._add_config(node)
+        elif is_get or self._is_getenv(func):
             if node.args and not isinstance(node.args[0], ast.Starred):
                 name = self._literal_name(node.args[0])
                 default_node: Optional[ast.AST] = node.args[1] if len(node.args) > 1 else None
@@ -145,10 +200,25 @@ class _PyVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-def _direct_reads(path: str, tree: ast.AST) -> List[Read]:
+def _visit(path: str, tree: ast.AST, inherited: Iterable[str] = ()) -> _PyVisitor:
     visitor = _PyVisitor(path)
+    visitor.config_names.update(inherited)
     visitor.visit(tree)
-    return visitor.reads
+    return visitor
+
+
+def _direct_reads(path: str, tree: ast.AST) -> List[Read]:
+    return _visit(path, tree).reads
+
+
+def _project_reads(trees: Sequence[Tuple[str, ast.AST]]) -> List[Read]:
+    """Direct reads of every file, following decouple's config between files."""
+    visitors = {path: _visit(path, tree) for path, tree in trees}
+    shared = imported_names(trees, {path: v.config_names for path, v in visitors.items()})
+    for path, tree in trees:
+        if shared.get(path):
+            visitors[path] = _visit(path, tree, shared[path])
+    return [read for path, _ in trees for read in visitors[path].reads]
 
 
 def scan_python(path: str, text: str) -> List[Read]:
@@ -235,7 +305,6 @@ def scan_reads(root: str, excludes: Sequence[str] = DEFAULT_EXCLUDES,
             try:
                 tree = ast.parse(text, filename=rel)
                 trees.append((rel, tree))
-                reads.extend(_direct_reads(rel, tree))
             except SyntaxError:
                 if skipped is not None:
                     skipped.append(rel)
@@ -245,5 +314,6 @@ def scan_reads(root: str, excludes: Sequence[str] = DEFAULT_EXCLUDES,
             reads.extend(scan_go(rel, text))
         elif is_compose_file(os.path.basename(path)):
             reads.extend(scan_compose(rel, text))
+    reads.extend(_project_reads(trees))
     reads.extend(settings_reads(trees))
     return reads, count

@@ -42,6 +42,7 @@ as a commented entry, are listed for you to check.
 Code reads, found without running anything:
 
 - Python (parsed with `ast`): `os.environ["X"]`, `os.environ.get("X", default)`, `os.getenv("X", default)`, `"X" in os.environ`, including `from os import environ, getenv` and aliases.
+- python-decouple: `config("X")`, `decouple.config("X", default=...)`, and objects built with `AutoConfig(...)` or `Config(...)`, followed into files that import them with `from ... import config` or `*`. A call with no `default` is a required read.
 - pydantic settings classes (`pydantic_settings.BaseSettings`, and `pydantic.BaseSettings` from pydantic 1): one variable per field, with `env_prefix`, `alias`, `validation_alias`, `AliasChoices` and pydantic 1's `Field(env=...)` applied. A field with no default is a required read. Names match without case unless `case_sensitive=True`, and with `env_nested_delimiter` a documented `DB__HOST` counts as reading the `db` field.
 - JavaScript and TypeScript: `process.env.X`, `process.env["X"]`, `import.meta.env.X`, with `??` and `||` string defaults.
 - Go: `os.Getenv("X")`, `os.LookupEnv("X")`.
@@ -85,6 +86,7 @@ The same problem at several read sites is reported once, with a count of the oth
 ## Limits
 
 - Reads are matched by pattern in JavaScript and Go, so a read built from a variable is not seen.
+- A decouple `config` passed around any other way (`settings.config(...)`, a function argument) is not followed. `Csv` and `Choices` defaults are compared as plain text. `settings.ini` files are not read as documentation.
 - Settings classes and the classes they inherit fields from (other settings classes and mixins) are followed across scanned files through plain `from ... import` lines. A base reached another way (`import pkg.base`, `*` imports, installed packages, or a module path that fits two files equally well) is not seen. Neither are `_env_prefix` passed at construction or custom settings sources. A prefix or alias that is not a literal, or an `alias_generator`, makes the field a dynamic read.
 - pydantic 1 also treats an unannotated class attribute (`port = 8000`) as a field. Those are not seen.
 - Names other frameworks read for you are not seen.
