@@ -44,6 +44,7 @@ Code reads, found without running anything:
 - Python (parsed with `ast`): `os.environ["X"]`, `os.environ.get("X", default)`, `os.getenv("X", default)`, `"X" in os.environ`, including `from os import environ, getenv` and aliases.
 - python-decouple: `config("X")`, `decouple.config("X", default=...)`, and objects built with `AutoConfig(...)` or `Config(...)`, followed into files that import them with `from ... import config` or `*`. A call with no `default` is a required read.
 - django-environ: `env("X")`, `env.str("X")`, `env.int("X", 5)` and the other typed methods on an `environ.Env()` object, with the casts and defaults declared in its constructor, and the fixed names behind `env.db()`, `env.cache()` and `env.email_url()`. Followed into files that import `env`. A call with no default is a required read.
+- environs: `env("X")`, `env.str("X")`, `env.int("X", 5)`, `env.dj_db_url("X")` and the other built-in methods on an `Env()` object or the ready-made `from environs import env`, with `Env(prefix=...)` and `with env.prefixed(...)` applied. Followed into files that import `env`. A call with no default is a required read.
 - pydantic settings classes (`pydantic_settings.BaseSettings`, and `pydantic.BaseSettings` from pydantic 1): one variable per field, with `env_prefix`, `alias`, `validation_alias`, `AliasChoices` and pydantic 1's `Field(env=...)` applied. A field with no default is a required read. Names match without case unless `case_sensitive=True`, and with `env_nested_delimiter` a documented `DB__HOST` counts as reading the `db` field.
 - JavaScript and TypeScript: `process.env.X`, `process.env["X"]`, `import.meta.env.X`, with `??` and `||` string defaults.
 - Go: `os.Getenv("X")`, `os.LookupEnv("X")`.
@@ -88,7 +89,7 @@ The same problem at several read sites is reported once, with a count of the oth
 
 - Reads are matched by pattern in JavaScript and Go, so a read built from a variable is not seen.
 - A decouple `config` passed around any other way (`settings.config(...)`, a function argument) is not followed. `Csv` and `Choices` defaults are compared as plain text. `settings.ini` files are not read as documentation.
-- A django-environ object with `env.prefix` set makes its reads dynamic. The `environs` package is a different library and is not read.
+- A django-environ object with `env.prefix` set makes its reads dynamic. Parsers added to environs with `add_parser` or `parser_for` are not read, and `prefixed` only applies to calls written inside its `with` block.
 - Settings classes and the classes they inherit fields from (other settings classes and mixins) are followed across scanned files through plain `from ... import` lines. A base reached another way (`import pkg.base`, `*` imports, installed packages, or a module path that fits two files equally well) is not seen. Neither are `_env_prefix` passed at construction or custom settings sources. A prefix or alias that is not a literal, or an `alias_generator`, makes the field a dynamic read.
 - pydantic 1 also treats an unannotated class attribute (`port = 8000`) as a field. Those are not seen.
 - Names other frameworks read for you are not seen.

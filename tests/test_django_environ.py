@@ -53,8 +53,7 @@ class DjangoEnviron(unittest.TestCase):
         self.assertEqual(reads('env.prefix = "APP_"\nenv("KEY")'), [(None, True, None, False)])
 
     def test_other_objects_called_env_are_left_alone(self):
-        for code in ['env("KEY")', 'from environs import Env\nenv = Env()\nenv("KEY")\nenv.str("KEY")',
-                     'env = Environment()\nenv("KEY")', 'import environ\nenviron.Path("/")']:
+        for code in ['env("KEY")', 'env = Environment()\nenv("KEY")', 'import environ\nenviron.Path("/")']:
             with self.subTest(code=code):
                 self.assertEqual(reads(code, ""), [])
 
