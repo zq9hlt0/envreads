@@ -44,6 +44,31 @@ def _read_text(path: str) -> str:
 # ---------------------------------------------------------------- Python
 
 
+# django-environ: method -> position of its default argument. The variable is
+# first, and these *_url methods read a fixed name when it is left out.
+_ENV_DEFAULT_AT = {
+    "__call__": 2, "get_value": 2, "list": 2, "tuple": 2, "dict": 2,
+    "str": 1, "bytes": 1, "bool": 1, "int": 1, "float": 1, "json": 1, "url": 1, "path": 1,
+    "db": 1, "db_url": 1, "cache": 1, "cache_url": 1, "email": 1, "email_url": 1,
+    "search_url": 1, "channels_url": 1, "channels": 1,
+}
+_ENV_FIXED_NAME = {
+    "db": "DATABASE_URL", "db_url": "DATABASE_URL", "cache": "CACHE_URL", "cache_url": "CACHE_URL",
+    "email": "EMAIL_URL", "email_url": "EMAIL_URL", "search_url": "SEARCH_URL",
+    "channels_url": "CHANNELS_URL", "channels": "CHANNELS_URL",
+}
+_ENV_CLASSES = ("Env", "FileAwareEnv")
+
+
+class _Env:
+    """One django-environ object and what its constructor declared."""
+
+    def __init__(self, call: ast.Call) -> None:
+        self.schema = {kw.arg: kw.value for kw in call.keywords if kw.arg}
+        self.open = any(kw.arg is None for kw in call.keywords)  # Env(**scheme)
+        self.prefixed = False  # env.prefix changes every name
+
+
 class _PyVisitor(ast.NodeVisitor):
     def __init__(self, path: str) -> None:
         self.path = path
@@ -53,6 +78,9 @@ class _PyVisitor(ast.NodeVisitor):
         self.decouple_names: Set[str] = set()  # names bound to the decouple module
         self.config_names: Set[str] = set()  # names that call into python-decouple
         self.factory_names: Set[str] = set()  # names bound to Config or AutoConfig
+        self.environ_modules: Set[str] = set()  # names bound to the django-environ module
+        self.env_classes: Set[str] = set()  # names bound to environ.Env
+        self.envs: Dict[str, _Env] = {}  # names bound to an Env object
         self.reads: List[Read] = []
 
     # -- imports
@@ -62,6 +90,8 @@ class _PyVisitor(ast.NodeVisitor):
                 self.os_names.add(alias.asname or "os")
             elif alias.name == "decouple":
                 self.decouple_names.add(alias.asname or "decouple")
+            elif alias.name == "environ":
+                self.environ_modules.add(alias.asname or "environ")
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         if node.module == "os" and node.level == 0:
@@ -77,11 +107,25 @@ class _PyVisitor(ast.NodeVisitor):
                     self.config_names.add(alias.asname or "config")
                 elif alias.name in ("Config", "AutoConfig"):
                     self.factory_names.add(alias.asname or alias.name)
+        elif node.module == "environ" and node.level == 0:
+            for alias in node.names:
+                if alias.name in _ENV_CLASSES:
+                    self.env_classes.add(alias.asname or alias.name)
 
     def _bind_config(self, value: Optional[ast.expr], targets: Sequence[ast.expr]) -> None:
-        if isinstance(value, ast.Call) and self._is_decouple(value.func, self.factory_names,
-                                                             ("Config", "AutoConfig")):
-            self.config_names.update(t.id for t in targets if isinstance(t, ast.Name))
+        for target in targets:  # env.prefix = "APP_"
+            if (isinstance(target, ast.Attribute) and target.attr == "prefix"
+                    and isinstance(target.value, ast.Name) and target.value.id in self.envs):
+                self.envs[target.value.id].prefixed = True
+        if not isinstance(value, ast.Call):
+            return
+        names = [t.id for t in targets if isinstance(t, ast.Name)]
+        if self._is_from(value.func, self.factory_names, self.decouple_names,
+                         ("Config", "AutoConfig")):
+            self.config_names.update(names)
+        elif self._is_from(value.func, self.env_classes, self.environ_modules, _ENV_CLASSES):
+            env = _Env(value)
+            self.envs.update((name, env) for name in names)
 
     def visit_Assign(self, node: ast.Assign) -> None:
         self.generic_visit(node)
@@ -112,15 +156,58 @@ class _PyVisitor(ast.NodeVisitor):
             and node.value.id in self.os_names
         )
 
-    def _is_decouple(self, node: ast.AST, names: Set[str], attrs: Tuple[str, ...]) -> bool:
+    @staticmethod
+    def _is_from(node: ast.AST, names: Set[str], modules: Set[str], attrs: Tuple[str, ...]) -> bool:
+        """node is one of names, or one of attrs on one of the modules."""
         if isinstance(node, ast.Name):
             return node.id in names
         return (
             isinstance(node, ast.Attribute)
             and node.attr in attrs
             and isinstance(node.value, ast.Name)
-            and node.value.id in self.decouple_names
+            and node.value.id in modules
         )
+
+    def _env_method(self, func: ast.AST) -> Optional[Tuple[_Env, str]]:
+        """env(...) or env.str(...) on a django-environ object."""
+        if isinstance(func, ast.Name) and func.id in self.envs:
+            return self.envs[func.id], "__call__"
+        if (isinstance(func, ast.Attribute) and func.attr in _ENV_DEFAULT_AT
+                and isinstance(func.value, ast.Name) and func.value.id in self.envs):
+            return self.envs[func.value.id], func.attr
+        return None
+
+    def _add_env(self, node: ast.Call, env: _Env, method: str) -> None:
+        args = [a for a in node.args if not isinstance(a, ast.Starred)]
+        keywords = {kw.arg: kw.value for kw in node.keywords}
+        name_node = args[0] if args else keywords.get("var")
+        if name_node is None:
+            name = _ENV_FIXED_NAME.get(method)
+            if name is None:
+                return
+        else:
+            name = self._literal_name(name_node)
+        position = _ENV_DEFAULT_AT[method]
+        default_node = args[position] if len(args) > position else keywords.get("default")
+        cast: Optional[ast.AST] = None
+        if position == 2:
+            cast = args[1] if len(args) > 1 else keywords.get("cast")
+        declared = env.schema.get(name) if name else None
+        if declared is not None:  # NAME=cast or NAME=(cast, default)
+            if isinstance(declared, ast.Tuple) and len(declared.elts) == 2:
+                cast = cast or declared.elts[0]
+                default_node = default_node or declared.elts[1]
+            else:
+                cast = cast or declared
+        required = default_node is None and None not in keywords and not env.open
+        number = isinstance(default_node, ast.Constant) and type(default_node.value) in (int, float)
+        default = None if default_node is None else self._default_text(default_node)
+        if method in ("bool", "json") or (isinstance(cast, ast.Name) and cast.id == "bool"):
+            default = None  # many spellings mean the same value
+        if env.prefixed:
+            name = None
+        self.reads.append(Read(name, self.path, node.lineno, required,
+                               default, default_node is not None, number=number))
 
     def _add_config(self, node: ast.Call) -> None:
         """config("X", default=..., cast=...) raises when X is unset and has no default."""
@@ -174,7 +261,10 @@ class _PyVisitor(ast.NodeVisitor):
         is_get = (
             isinstance(func, ast.Attribute) and func.attr == "get" and self._is_environ(func.value)
         )
-        if self._is_decouple(func, self.config_names, ("config",)):
+        env_method = self._env_method(func)
+        if env_method is not None:
+            self._add_env(node, *env_method)
+        elif self._is_from(func, self.config_names, self.decouple_names, ("config",)):
             self._add_config(node)
         elif is_get or self._is_getenv(func):
             if node.args and not isinstance(node.args[0], ast.Starred):
@@ -200,9 +290,14 @@ class _PyVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-def _visit(path: str, tree: ast.AST, inherited: Iterable[str] = ()) -> _PyVisitor:
+def _visit(path: str, tree: ast.AST,
+           inherited: Optional[Dict[str, Optional[_Env]]] = None) -> _PyVisitor:
     visitor = _PyVisitor(path)
-    visitor.config_names.update(inherited)
+    for name, env in (inherited or {}).items():
+        if env is None:
+            visitor.config_names.add(name)
+        else:
+            visitor.envs[name] = env
     visitor.visit(tree)
     return visitor
 
@@ -212,9 +307,12 @@ def _direct_reads(path: str, tree: ast.AST) -> List[Read]:
 
 
 def _project_reads(trees: Sequence[Tuple[str, ast.AST]]) -> List[Read]:
-    """Direct reads of every file, following decouple's config between files."""
+    """Direct reads of every file, following decouple's config and django-environ's
+    env objects between files."""
     visitors = {path: _visit(path, tree) for path, tree in trees}
-    shared = imported_names(trees, {path: v.config_names for path, v in visitors.items()})
+    own = {path: {**{name: None for name in v.config_names}, **v.envs}
+           for path, v in visitors.items()}
+    shared = imported_names(trees, own)
     for path, tree in trees:
         if shared.get(path):
             visitors[path] = _visit(path, tree, shared[path])

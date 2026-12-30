@@ -305,13 +305,14 @@ def _defined(tree: ast.AST) -> Set[str]:
 
 
 def imported_names(files: Sequence[Tuple[str, ast.AST]],
-                   own: Dict[str, Set[str]]) -> Dict[str, Set[str]]:
+                   own: Dict[str, Dict[str, object]]) -> Dict[str, Dict[str, object]]:
     """The names each file gets by importing them from a file that has them.
 
-    own maps a path to the names it has directly. Follows `from x import name`
+    own maps a path to the names it has directly, each with whatever the caller
+    knows about it. Follows `from x import name`
     and `from x import *` through any number of the scanned files.
     """
-    shared: Dict[str, Set[str]] = {}
+    shared: Dict[str, Dict[str, object]] = {}
     if not any(own.values()):
         return shared
     modules = [_Module(path, tree) for path, tree in files]
@@ -330,13 +331,13 @@ def imported_names(files: Sequence[Tuple[str, ast.AST]],
     while changed:
         changed = False
         for importer, source, original, bound in links:
-            there = own.get(source, set()) | shared.get(source, set())
+            there = {**shared.get(source, {}), **own.get(source, {})}
             if original == "*":
-                got = there - hidden[importer]
+                got = {n: v for n, v in there.items() if n not in hidden[importer]}
             else:
-                got = {bound} if original in there else set()
-            if not got <= shared.get(importer, set()):
-                shared.setdefault(importer, set()).update(got)
+                got = {bound: there[original]} if original in there else {}
+            if not got.keys() <= shared.get(importer, {}).keys():
+                shared.setdefault(importer, {}).update(got)
                 changed = True
     return shared
 
