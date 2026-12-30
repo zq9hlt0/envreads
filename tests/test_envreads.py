@@ -65,6 +65,21 @@ class JsReads(unittest.TestCase):
         self.assertEqual(by["C"].default, "y")
         self.assertFalse(by["A"].has_default)
 
+    def test_vite_builtins_are_not_reads(self):
+        for source in ("import.meta.env.DEV; import.meta.env['BASE_URL']",
+                       "const { MODE, PROD: p, SSR } = import.meta.env",
+                       "const env = import.meta.env; env.DEV; env['PROD']; const { MODE } = env"):
+            with self.subTest(source=source):
+                self.assertEqual(scan_js("a.ts", source), [])
+
+    def test_same_names_from_process_env_are_reads(self):
+        source = ("process.env.MODE; process.env['DEV']\n"
+                  "const { PROD } = process.env\n"
+                  "const env = process.env; env.BASE_URL\n"
+                  "import.meta.env.VITE_MODE\n")
+        self.assertEqual(names(scan_js("a.ts", source)),
+                         ["BASE_URL", "DEV", "MODE", "PROD", "VITE_MODE"])
+
     def test_prefix_not_matched(self):
         self.assertEqual(scan_js("a.js", "const a = process.environment.A;\n"), [])
 
@@ -231,7 +246,8 @@ class Checks(unittest.TestCase):
         self.assertEqual(self.kinds(run(root)), [("unused", "B")])
 
     def test_ignore_and_excluded_dirs(self):
-        root = project({"app.py": "import os\nos.getenv('A')\n", "node_modules/x.js": "process.env.B;\n"})
+        root = project({"app.py": "import os\nos.getenv('A')\n", "node_modules/x.js": "process.env.B;\n",
+                        ".yarn/releases/yarn.cjs": "process.env.C;\n"})
         self.assertEqual(self.kinds(run(root)), [("undocumented", "A")])
         self.assertEqual(run(root, ignore=["A"]).findings, [])
 

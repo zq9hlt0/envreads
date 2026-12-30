@@ -18,6 +18,7 @@ DEFAULT_EXCLUDES = (
     ".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv",
     ".tox", ".mypy_cache", ".pytest_cache", "dist", "build", "vendor", ".next",
     "site-packages", ".eggs", "target",
+    ".yarn",  # Yarn's own release, plugin and SDK bundles
 )
 
 PY_EXT = {".py"}
@@ -497,6 +498,8 @@ _NAME = r"[A-Za-z_][A-Za-z0-9_]*"
 _JS_DOT = re.compile(r"(?:process\.env|import\.meta\.env)\.(" + _NAME + r")(?![A-Za-z0-9_])")
 _JS_BRACKET = re.compile(r"(?:process\.env|import\.meta\.env)\[\s*(['\"`])((?:(?!\1).)*)\1\s*\]")
 _JS_ANY_BRACKET = re.compile(r"(?:process\.env|import\.meta\.env)\[")
+# Vite and Astro fill these in on import.meta.env themselves; nobody sets them.
+_VITE_BUILTINS = frozenset({"MODE", "DEV", "PROD", "SSR", "BASE_URL"})
 _JS_DEFAULT = re.compile(r"\s*(?:\?\?|\|\|)\s*(['\"])((?:(?!\1).)*)\1")
 
 
@@ -612,13 +615,15 @@ def _js_pattern(text: str, starts: List[int], assign: int,
     return []
 
 
-def _js_destructured(path: str, text: str, assigns: Iterable["re.Match[str]"]) -> List[Read]:
+def _js_destructured(path: str, text: str, assigns: Iterable["re.Match[str]"],
+                     vite: bool = False) -> List[Read]:
     reads: List[Read] = []
     seen: Dict[int, Tuple[int, List[Tuple[int, str]]]] = {}
     starts = [0] + [m.end() for m in re.finditer("\n", text)]
     for assign in assigns:
         if _js_commented(text, starts, assign.start()):
             continue
+        builtins = _VITE_BUILTINS if vite or "import." in assign.group() else frozenset()
         for offset, entry in _js_pattern(text, starts, assign.start(), seen):
             if not entry:
                 continue
@@ -631,6 +636,8 @@ def _js_destructured(path: str, text: str, assigns: Iterable["re.Match[str]"]) -
             if d and d.group(1) == "`" and "${" in d.group(2):
                 d = None
             name = key.group(2) if key.group(3) is None else key.group(3)
+            if name in builtins:
+                continue
             reads.append(Read(name, path, lineno, False, d.group(2) if d else None, bool(d)))
     return reads
 
@@ -790,6 +797,7 @@ def _js_aliased(path: str, text: str) -> List[Read]:
     covered: Set[int] = set()
     for alias in found:
         name, start = alias.group(1), alias.end()
+        vite = "import." in alias.group()
         end = _js_block_end(code, start)
         if _js_rebound(code, name, _js_block_start(code, alias.start()), end, declared):
             continue
@@ -807,10 +815,12 @@ def _js_aliased(path: str, text: str) -> List[Read]:
                     reads.append(Read(None, path, line, False))
                     continue
                 key, after = literal.group(2), literal.end()
+            if vite and key in _VITE_BUILTINS:
+                continue
             d = _JS_DEFAULT.match(text, after)
             reads.append(Read(key, path, line, False, d.group(2) if d else None, bool(d)))
         assign = re.compile(r"=\s*" + re.escape(name) + r"(?![A-Za-z0-9_$]|\s*(?:\?\.|\.|\[|\())")
-        reads += _js_destructured(path, text, assign.finditer(code, start, end))
+        reads += _js_destructured(path, text, assign.finditer(code, start, end), vite)
     return reads
 
 
@@ -821,12 +831,17 @@ def scan_js(path: str, text: str) -> List[Read]:
             continue
         covered: List[Tuple[int, int]] = []
         for m in _JS_DOT.finditer(line):
+            if m.group().startswith("import.") and m.group(1) in _VITE_BUILTINS:
+                covered.append((m.start(), m.end()))
+                continue
             d = _JS_DEFAULT.match(line, m.end())
             reads.append(Read(m.group(1), path, lineno, False, d.group(2) if d else None, bool(d)))
             covered.append((m.start(), m.end()))
         for m in _JS_BRACKET.finditer(line):
             quote, name = m.group(1), m.group(2)
             covered.append((m.start(), m.end()))
+            if m.group().startswith("import.") and name in _VITE_BUILTINS:
+                continue
             if quote == "`" and "${" in name:
                 reads.append(Read(None, path, lineno, False))
                 continue
