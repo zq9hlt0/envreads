@@ -47,6 +47,13 @@ class Environs(unittest.TestCase):
         header = 'from environs import Env\nenv = Env(prefix="APP_")\n'
         self.assertEqual(names('with env.prefixed("DB_"):\n    env("HOST")\n', header), ["APP_DB_HOST"])
 
+    def test_the_as_name_reads_with_the_prefix(self):
+        code = 'with env.prefixed("B_") as sub:\n    sub("X")\n    env("Y")\n'
+        self.assertEqual(names(code), ["B_X", "B_Y"])
+        self.assertEqual(names(code + 'sub("NOT")\n'), ["B_X", "B_Y"])
+        kept = 'sub = Env(prefix="S_")\nwith env.prefixed("B_") as sub:\n    sub("X")\nsub("Z")\n'
+        self.assertEqual(names(kept), ["B_X", "S_Z"])
+
     def test_an_unknown_prefix_makes_the_name_dynamic(self):
         self.assertEqual(names('with env.prefixed(which):\n    env("HOST")\nenv("AFTER")\n'),
                          [None, "AFTER"])

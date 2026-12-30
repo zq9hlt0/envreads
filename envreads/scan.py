@@ -164,6 +164,7 @@ class _PyVisitor(ast.NodeVisitor):
 
     def visit_With(self, node: ast.With) -> None:
         depth = len(self.blocks)
+        rebound: List[Tuple[str, Optional[object]]] = []
         for item in node.items:
             self.visit(item)
             call = item.context_expr
@@ -173,10 +174,20 @@ class _PyVisitor(ast.NodeVisitor):
                 prefix = call.args[0] if call.args else next(
                     (k.value for k in call.keywords if k.arg == "prefix"), None)
                 text = None if prefix is None else self._literal_name(prefix)
-                self.blocks.append((self.envs[call.func.value.id], text))
+                env = self.envs[call.func.value.id]
+                self.blocks.append((env, text))
+                if isinstance(item.optional_vars, ast.Name):  # ... as sub: the same object
+                    alias = item.optional_vars.id
+                    rebound.append((alias, self.envs.get(alias)))
+                    self.envs[alias] = env
         for statement in node.body:
             self.visit(statement)
         del self.blocks[depth:]
+        for alias, previous in reversed(rebound):  # the prefix ends with the block
+            if previous is None:
+                del self.envs[alias]
+            else:
+                self.envs[alias] = previous
 
     visit_AsyncWith = visit_With
 
