@@ -83,7 +83,9 @@ The same problem at several read sites is reported once, with a count of the oth
 --no-fail         exit 0 even when findings exist
 ```
 
-`node_modules`, `.git`, virtualenvs, `build`, `dist` and `vendor` are skipped by default.
+`node_modules`, `.git`, virtualenvs, `build`, `dist` and `vendor` are skipped by default. A directory
+named `env` or `venv` counts as a virtualenv only if it holds `pyvenv.cfg`, `conda-meta` or an activate
+script, so source directories such as `lib/env/` are read.
 
 ## Limits
 

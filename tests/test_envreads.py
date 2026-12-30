@@ -234,6 +234,21 @@ class Checks(unittest.TestCase):
         self.assertEqual(self.kinds(run(root)), [("undocumented", "A")])
         self.assertEqual(run(root, ignore=["A"]).findings, [])
 
+    def test_source_directory_named_env_is_read(self):
+        root = project({"lib/env/values.ts": "process.env.A;\n", "venv/app.py": "import os\nos.getenv('B')\n"})
+        self.assertEqual(self.kinds(run(root)), [("undocumented", "A"), ("undocumented", "B")])
+
+    def test_virtualenvs_named_env_are_skipped(self):
+        for marker in ("pyvenv.cfg", "conda-meta/history", "bin/activate", "Scripts/activate"):
+            for name in ("env", "venv"):
+                root = project({name + "/" + marker: "", name + "/lib/x.py": "import os\nos.getenv('A')\n",
+                                name + "/.env.example": "B=1\n"})
+                self.assertEqual(run(root).findings, [], (name, marker))
+
+    def test_env_can_still_be_excluded_by_name(self):
+        root = project({"env/values.ts": "process.env.A;\n"})
+        self.assertEqual(run(root, excludes=("env",)).findings, [])
+
     def test_dynamic_reads_counted(self):
         root = project({"app.py": "import os\nos.getenv(name)\n"})
         r = run(root)

@@ -13,7 +13,7 @@ from .model import Read
 from .settings import imported_names, settings_reads
 
 DEFAULT_EXCLUDES = (
-    ".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", "venv", "env",
+    ".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv",
     ".tox", ".mypy_cache", ".pytest_cache", "dist", "build", "vendor", ".next",
     "site-packages", ".eggs", "target",
 )
@@ -23,6 +23,24 @@ JS_EXT = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue", ".svelte"}
 GO_EXT = {".go"}
 
 
+def subdirs(parent: str, names: Sequence[str], excludes: Set[str]) -> List[str]:
+    """The child directories to walk, in a stable order.
+
+    "env" and "venv" are skipped only when they hold a virtualenv or conda
+    environment. Source directories such as lib/env/ go by the same names.
+    """
+    return sorted(
+        d for d in names
+        if d not in excludes
+        and not (d in ("env", "venv") and _is_environment(os.path.join(parent, d)))
+    )
+
+
+def _is_environment(path: str) -> bool:
+    markers = ("pyvenv.cfg", "conda-meta", "bin/activate", "Scripts/activate")
+    return any(os.path.exists(os.path.join(path, m)) for m in markers)
+
+
 def iter_source_files(root: str, excludes: Sequence[str]) -> Iterator[str]:
     root = os.path.abspath(root)
     if os.path.isfile(root):
@@ -30,7 +48,7 @@ def iter_source_files(root: str, excludes: Sequence[str]) -> Iterator[str]:
         return
     excl = set(excludes)
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d not in excl)
+        dirnames[:] = subdirs(dirpath, dirnames, excl)
         for name in sorted(filenames):
             ext = os.path.splitext(name)[1].lower()
             if ext in PY_EXT or ext in JS_EXT or ext in GO_EXT or is_compose_file(name):

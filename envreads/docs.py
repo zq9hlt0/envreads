@@ -8,7 +8,7 @@ import re
 from typing import List, Optional, Sequence, Tuple
 
 from .model import Doc
-from .scan import DEFAULT_EXCLUDES, _read_text
+from .scan import DEFAULT_EXCLUDES, _read_text, subdirs
 
 DOTENV_PATTERNS = (
     ".env.example", ".env.sample", ".env.template", ".env.dist", ".env.defaults",
@@ -70,7 +70,7 @@ def scan_docs(root: str, excludes: Sequence[str] = DEFAULT_EXCLUDES) -> Tuple[Li
     files: List[str] = []
     excl = set(excludes)
     for dirpath, dirnames, filenames in os.walk(base):
-        dirnames[:] = sorted(d for d in dirnames if d not in excl)
+        dirnames[:] = subdirs(dirpath, dirnames, excl)
         for name in sorted(filenames):
             path = os.path.join(dirpath, name)
             rel = os.path.relpath(path, base).replace(os.sep, "/")
