@@ -113,6 +113,7 @@ class CSharpReads(unittest.TestCase):
         broken = '<Project><ItemGroup><Using Include="System.Environment" Static="true">'
         self.assertEqual(self.scan({"App.csproj": broken}), ([], 0, ["App.csproj"]))
         self.assertEqual(self.scan({"App.csproj": "<Project>"}), ([], 0, []))
+        self.assertEqual(self.scan({"App.csproj": '<?xml version="1.0" encoding="bogus"?><Project/>'}), ([], 0, []))
 
     def test_long_unclosed_input_is_quick(self):
         for piece in ('Environment.GetEnvironmentVariable(', '$"{', '"', '/*', '{', '@"', '$$"""{{', '$', '@$'):

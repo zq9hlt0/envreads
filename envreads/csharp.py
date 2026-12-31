@@ -155,7 +155,7 @@ def is_msbuild_file(name: str) -> bool:
 def msbuild_imports(data: bytes) -> bool:
     """Whether a project file has a static Using item for System.Environment.
 
-    Raises ET.ParseError or ValueError for XML that cannot be read."""
+    Raises ET.ParseError, LookupError or ValueError for XML that cannot be read."""
     for element in ET.fromstring(data).iter():
         if element.tag.rsplit("}", 1)[-1] != "Using":
             continue

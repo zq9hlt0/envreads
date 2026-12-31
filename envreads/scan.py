@@ -945,7 +945,7 @@ def scan_reads(root: str, excludes: Sequence[str] = DEFAULT_EXCLUDES,
                 data = fh.read()
             try:
                 msbuild_static = msbuild_imports(data) or msbuild_static
-            except (ET.ParseError, ValueError):
+            except (ET.ParseError, LookupError, ValueError):  # LookupError: unknown encoding
                 if skipped is not None and b"System.Environment" in data:
                     skipped.append(rel)
             continue
