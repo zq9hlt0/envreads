@@ -503,9 +503,10 @@ def scan_python(path: str, text: str) -> List[Read]:
 # ---------------------------------------------------------------- JS / TS
 
 _NAME = r"[A-Za-z_][A-Za-z0-9_]*"
-_JS_DOT = re.compile(r"(?:process\.env|import\.meta\.env)\.(" + _NAME + r")(?![A-Za-z0-9_])")
-_JS_BRACKET = re.compile(r"(?:process\.env|import\.meta\.env)\[\s*(['\"`])((?:(?!\1).)*)\1\s*\]")
-_JS_ANY_BRACKET = re.compile(r"(?:process\.env|import\.meta\.env)\[")
+_JS_ENV = r"(?:process\??\.env|import\.meta\.env)"
+_JS_DOT = re.compile(_JS_ENV + r"\??\.(" + _NAME + r")(?![A-Za-z0-9_])")
+_JS_BRACKET = re.compile(_JS_ENV + r"(?:\?\.)?\[\s*(['\"`])((?:(?!\1).)*)\1\s*\]")
+_JS_ANY_BRACKET = re.compile(_JS_ENV + r"(?:\?\.)?\[")
 # Vite and Astro fill these in on import.meta.env themselves; nobody sets them.
 _VITE_BUILTINS = frozenset({"MODE", "DEV", "PROD", "SSR", "BASE_URL"})
 _JS_DEFAULT = re.compile(r"\s*(?:\?\?|\|\|)\s*(['\"])((?:(?!\1).)*)\1")
@@ -708,9 +709,9 @@ def _js_code(text: str) -> str:
         elif token == "`":
             i = template(i)
         elif token == "/":
-            line = text[text.rfind("\n", 0, m.start()) + 1:m.start()]
+            line = text[max(0, m.start() - 12):m.start()].rsplit("\n", 1)[-1]
             regex = _JS_REGEX.match(text, m.start())
-            if regex and _JS_BEFORE_REGEX.search(line[-12:]):
+            if regex and _JS_BEFORE_REGEX.search(line):
                 blank(i, regex.end() - 1)
                 i = regex.end()
         elif token == "{":
@@ -832,20 +833,44 @@ def _js_aliased(path: str, text: str) -> List[Read]:
     return reads
 
 
+_JS_MARKUP = re.compile(r"</[A-Za-z>]|/>")
+
+
+def _js_has_markup(path: str, text: str) -> bool:
+    """Whether the file may hold JSX or HTML text, where a quote, "//" or "/*"
+    is just text and blanking from it would hide real reads."""
+    ext = os.path.splitext(path)[1].lower()
+    if ext in (".ts", ".mts", ".cts"):
+        return False  # TypeScript allows no JSX here
+    return ext not in (".js", ".mjs", ".cjs") or _JS_MARKUP.search(text) is not None
+
+
 def scan_js(path: str, text: str) -> List[Read]:
     reads: List[Read] = []
-    for lineno, line in enumerate(text.splitlines(), 1):
-        if _js_comment_line(line):
+    code = None  # text without comments and strings, worked out only if needed
+    offset = 0
+    for lineno, whole in enumerate(text.splitlines(True), 1):
+        start, offset = offset, offset + len(whole)
+        line = whole.splitlines()[0]
+        if _js_comment_line(line) or "env" not in line:
             continue
+        if code is None:
+            code = text if _js_has_markup(path, text) else _js_code(text)
+            if code.count("{") != code.count("}"):
+                code = text  # misread somewhere; keep every match
+
+        def written(m: "re.Match[str]") -> bool:  # not in a comment or a string
+            return code[start + m.start()] != " "
+
         covered: List[Tuple[int, int]] = []
-        for m in _JS_DOT.finditer(line):
+        for m in filter(written, _JS_DOT.finditer(line)):
             if m.group().startswith("import.") and m.group(1) in _VITE_BUILTINS:
                 covered.append((m.start(), m.end()))
                 continue
             d = _JS_DEFAULT.match(line, m.end())
             reads.append(Read(m.group(1), path, lineno, False, d.group(2) if d else None, bool(d)))
             covered.append((m.start(), m.end()))
-        for m in _JS_BRACKET.finditer(line):
+        for m in filter(written, _JS_BRACKET.finditer(line)):
             quote, name = m.group(1), m.group(2)
             covered.append((m.start(), m.end()))
             if m.group().startswith("import.") and name in _VITE_BUILTINS:
@@ -855,7 +880,7 @@ def scan_js(path: str, text: str) -> List[Read]:
                 continue
             d = _JS_DEFAULT.match(line, m.end())
             reads.append(Read(name, path, lineno, False, d.group(2) if d else None, bool(d)))
-        for m in _JS_ANY_BRACKET.finditer(line):
+        for m in filter(written, _JS_ANY_BRACKET.finditer(line)):
             if not any(a <= m.start() < b for a, b in covered):
                 reads.append(Read(None, path, lineno, False))
     return (reads + _js_destructured(path, text, _JS_ENV_ASSIGN.finditer(text))
@@ -866,18 +891,28 @@ def scan_js(path: str, text: str) -> List[Read]:
 
 _GO_LITERAL = re.compile(r"os\.(?:Getenv|LookupEnv)\(\s*\"([^\"\\]*)\"\s*\)")
 _GO_ANY = re.compile(r"os\.(?:Getenv|LookupEnv)\(")
+# Comments, then the three kinds of literal, so that none is read inside another.
+_GO_SKIP = re.compile(
+    r"//[^\n]*|/\*.*?(?:\*/|\Z)|\"(?:\\.|[^\"\\\n])*\"?|`[^`]*`?|'(?:\\.|[^'\\\n])*'?", re.S)
+
+
+def _go_code(text: str) -> str:
+    """text with comments and literals blanked out; offsets and newlines kept."""
+    return _GO_SKIP.sub(lambda m: re.sub(r"[^\n]", " ", m.group()), text)
 
 
 def scan_go(path: str, text: str) -> List[Read]:
     reads: List[Read] = []
-    for lineno, line in enumerate(text.splitlines(), 1):
-        if line.lstrip().startswith("//"):
-            continue
+    code = _go_code(text).split("\n")
+    for lineno, (line, bare) in enumerate(zip(text.split("\n"), code), 1):
+        def written(m: "re.Match[str]") -> bool:  # not in a comment or a string
+            return bare[m.start()] != " "
+
         spans: List[Tuple[int, int]] = []
-        for m in _GO_LITERAL.finditer(line):
+        for m in filter(written, _GO_LITERAL.finditer(line)):
             reads.append(Read(m.group(1), path, lineno, False))
             spans.append((m.start(), m.end()))
-        for m in _GO_ANY.finditer(line):
+        for m in filter(written, _GO_ANY.finditer(line)):
             if not any(a <= m.start() < b for a, b in spans):
                 reads.append(Read(None, path, lineno, False))
     return reads

@@ -185,6 +185,33 @@ class JsReads(unittest.TestCase):
                 self.assertEqual([n for n, _, _ in self.names(source) if n != "NODE_ENV"], [])
 
 
+class CommentsAndStrings(unittest.TestCase):
+    def test_js(self):
+        src = (
+            "f() // process.env.A\n"
+            "/* old:\n   process.env.B\n*/\n"
+            "const s = 'process.env.C', t = `set process.env.D to ${process.env.E}`\n"
+            "g(process.env?.F, process?.env?.['G'], import.meta.env?.H)\n"
+            "const u = 'http://x'; h(process.env.I)\n"
+        )
+        self.assertEqual(names(scan_js("a.ts", src)), list("EFGHI"))
+
+    def test_js_unbalanced_braces_keeps_every_match(self):
+        src = "<p>don't {</p>; // process.env.A\n"
+        self.assertEqual(names(scan_js("a.tsx", src)), ["A"])
+
+    def test_go(self):
+        src = (
+            'f() // os.Getenv("A")\n'
+            '/* os.Getenv("B")\n os.Getenv("C") */\n'
+            's := "os.Getenv(\\"D\\")"\n'
+            't := `\nos.Getenv("E")\n`\n'
+            "r := '\"'; os.Getenv(\"F\")\n"
+            'u := "//"; os.LookupEnv("G")\n'
+        )
+        self.assertEqual(names(scan_go("a.go", src)), ["F", "G"])
+
+
 class GoReads(unittest.TestCase):
     def test_forms(self):
         src = 'a := os.Getenv("A")\nb, ok := os.LookupEnv("B")\nc := os.Getenv(k)\n// os.Getenv("Z")\n'
@@ -362,6 +389,17 @@ class CycleCollectionTests(unittest.TestCase):
                 self.assertFalse(gc.isenabled())
             finally:
                 gc.enable()
+
+
+
+class MarkupTextTests(unittest.TestCase):
+    def test_page_text_never_hides_a_read(self):
+        for source in ("<p>Don't {process.env.A} won't</p>\n",
+                       "<a>see http://x.io {process.env.A}</a>\n",
+                       "<p>files in src/* here</p>\nconst a = process.env.A;\n/* c */\n"):
+            for path in ("a.tsx", "a.jsx", "a.js"):
+                self.assertEqual([r.name for r in scan_js(path, source)], ["A"], (path, source))
+        self.assertEqual(scan_js("a.ts", "const s = 'process.env.NO'; // process.env.NO\n"), [])
 
 
 if __name__ == "__main__":
