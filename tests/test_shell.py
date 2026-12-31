@@ -60,7 +60,9 @@ class ShellTests(unittest.TestCase):
             echo ARG=1 "FICTITIOUS=2" "${FIRST:?}${SECOND:?}${THIRD:?}${FOURTH:?}"
             echo "${SIXTH:?}${SEVENTH:?}${ONLY_EXPORT:?}${ARG:?}${FICTITIOUS:?}${HOME:?}"
             ''')
-        self.assertEqual([r.name for r in actual], ['ONLY_EXPORT', 'ARG', 'FICTITIOUS'])
+        # SECOND=${SECOND:-1} and := pass the environment's value on
+        self.assertEqual([r.name for r in actual],
+                         ['SECOND', 'SEVENTH', 'SECOND', 'SEVENTH', 'ONLY_EXPORT', 'ARG', 'FICTITIOUS'])
 
     def test_nested_or_nonliteral_defaults(self):
         actual = reads('''\
@@ -107,3 +109,19 @@ class ShellTests(unittest.TestCase):
                 ('undocumented', 'LAUNCH'), ('undocumented', 'MISSING'), ('undocumented', 'OPTIONAL'),
             ])
             self.assertIn('# OPTIONAL=abc', suggest(report)[0])
+
+
+class SelfDefaultTests(unittest.TestCase):
+    def names(self, text):
+        return [(r.name, r.default) for r in scan_shell("e.sh", text)]
+
+    def test_passing_the_value_on_is_still_a_read(self):
+        for line in ('PORT="${PORT:-8000}"', "export PORT=${PORT:-8000}",
+                     ': "${PORT:=8000}"', "PORT=${PORT:-8000} exec app"):
+            with self.subTest(line):
+                self.assertEqual(self.names(line + "\necho ${PORT:-8000}\n")[0], ("PORT", "8000"))
+
+    def test_a_value_of_its_own_still_hides_the_name(self):
+        for line in ('PORT=8000', 'PORT="$HOST_PORT"', 'read -p "port: " PORT'):
+            with self.subTest(line):
+                self.assertEqual(self.names(line + "\necho ${PORT:-1}\n"), [])

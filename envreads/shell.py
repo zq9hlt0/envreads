@@ -17,7 +17,16 @@ _ASSIGN = re.compile('(' + _NAME + r')(?:\[[^\]]+\])?\+?=')
 _PLAIN = re.compile(r'[-\w./:@%,+]+\Z')
 _HERE = re.compile(r'''<<(-?)[ \t]*((?:[\w.-]|'[^'\n]*'|"[^"\n]*"|\\[^\n])+)(?=[ \t\n;&|()<>]|$)''')
 _AMBIENT = HOST_VARS | {'BASHOPTS', 'BASH_VERSION', 'EUID', 'HOSTNAME', 'IFS', 'LINENO',
-                        'LOGNAME', 'OLDPWD', 'OPTARG', 'OPTIND', 'PPID', 'SHLVL', 'UID'}
+                        'LOGNAME', 'OLDPWD', 'OPTARG', 'OPTIND', 'PPID', 'SHLVL', 'UID',
+                        'BASH_SOURCE', 'FUNCNAME', 'RANDOM', 'SECONDS', 'ZSH_VERSION',
+                        'KSH_VERSION'}
+# build-tool launchers that are generated and copied into projects as they are
+WRAPPERS = frozenset({'mvnw', 'gradlew'})
+
+
+def _own_value(name: str, raw: str) -> bool:
+    """NAME="${NAME:-x}" passes the environment's value on; it does not replace it."""
+    return re.search(r'\$\{?' + name + r'(?![A-Za-z0-9_])', raw) is not None
 
 
 def has_shell_shebang(first: str) -> bool:
@@ -113,17 +122,15 @@ class _Script:
         if not m:
             return
         name, op = m.groups()
-        if op.endswith('='):
-            self.assigned.add(name)
-        elif op.endswith('?'):
+        if op.endswith('?'):
             self.reads.append(Read(name, self.path, bisect_right(self.lines, i) + 1, True,
                                    accepts_empty=op == '?'))
-        elif op.endswith('-'):
+        elif op.endswith(('-', '=')):
             default = _literal(self.text[m.end():end], quoted)
             self.reads.append(Read(name, self.path, bisect_right(self.lines, i) + 1, False,
                                    default, True))
 
-    def _words(self, words: List[str]) -> None:
+    def _words(self, words: List[str], raws: List[str]) -> None:
         """Collect ordinary assignment targets, not KEY=value arguments to arbitrary commands."""
         i = 0
         while i < len(words):
@@ -134,25 +141,32 @@ class _Script:
                 m = _ASSIGN.match(word)
                 if not m:
                     break
-                self.assigned.add(m.group(1))
+                if not _own_value(m.group(1), raws[i][m.end():]):
+                    self.assigned.add(m.group(1))
                 i += 1
         if i == len(words):
             return
         cmd, args = words[i], words[i + 1:]
+        first = i + 1
         if cmd in ('for', 'select'):
             args = args[:1]
         elif cmd not in ('local', 'declare', 'typeset', 'export', 'readonly'):
             # Bare export/readonly only mark an existing name, not assign it.
             if cmd == 'read':
-                if args[:1] == ['-r']:
-                    args = args[1:]
-                if all(re.fullmatch(_NAME, a) for a in args):
-                    self.assigned.update(args)
+                takes_value = False
+                for n, arg in enumerate(args):
+                    if takes_value:
+                        takes_value = False
+                    elif arg.startswith('-'):
+                        takes_value = arg[-1] in 'dinNptu'
+                    elif re.fullmatch(_NAME, arg):
+                        self.assigned.add(arg)
             return
-        for arg in args:
+        for n, arg in enumerate(args):
             m = _ASSIGN.match(arg)
             if m:
-                self.assigned.add(m.group(1))
+                if not _own_value(m.group(1), raws[first + n][m.end():]):
+                    self.assigned.add(m.group(1))
             elif cmd in ('local', 'declare', 'typeset', 'for', 'select') and re.fullmatch(_NAME, arg):
                 self.assigned.add(arg)
 
@@ -222,17 +236,26 @@ class _Script:
         s = self.text
         i = 0
         words: List[str] = []
-        word, quote = '', ''
+        raws: List[str] = []  # the same words as written
+        word, quote, start = '', '', 0
         here = []
 
         def finish_word() -> None:
             nonlocal word
             if word:
                 words.append(word)
+                raws.append(s[start:i])
                 word = ''
+
+        def finish_command() -> None:
+            self._words(words, raws)
+            words.clear()
+            raws.clear()
 
         while i < len(s):
             c = s[i]
+            if not word:
+                start = i
             if c == '\\' and i + 1 < len(s):
                 if s[i + 1] != '\n':
                     word += '~'
@@ -269,8 +292,7 @@ class _Script:
                 i = end if end >= 0 else len(s)
                 continue
             elif not quote and s.startswith('((', i):
-                self._words(words)
-                words.clear()
+                finish_command()
                 word = ''
                 i = self._end(i + 2, ')', arithmetic=True) + 2
                 continue
@@ -289,8 +311,7 @@ class _Script:
             elif not quote and c in ' \t\n;|&()<>':
                 finish_word()
                 if c in '\n;|&()':
-                    self._words(words)
-                    words.clear()
+                    finish_command()
                 if c == '\n' and here:
                     for delimiter, tabs, quoted in here:
                         i = self._here_end(i + 1, delimiter, tabs, quoted, collect=True)
@@ -299,7 +320,7 @@ class _Script:
                 word += c
             i += 1
         finish_word()
-        self._words(words)
+        finish_command()
 
 
 def scan_shell(path: str, text: str) -> List[Read]:

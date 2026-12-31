@@ -20,7 +20,7 @@ from .jvm import JVM_EXT, constants as jvm_constants, scan_jvm
 from .php import PHP_EXT, scan_php
 from .ruby import RUBY_EXT, RUBY_FILES, TEMPLATE_EXT, scan_ruby, scan_template
 from .settings import imported_names, settings_reads
-from .shell import SHELL_EXT, has_shell_shebang, scan_shell
+from .shell import SHELL_EXT, WRAPPERS, has_shell_shebang, scan_shell
 
 DEFAULT_EXCLUDES = (
     ".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv",
@@ -68,7 +68,7 @@ def iter_source_files(root: str, excludes: Sequence[str]) -> Iterator[str]:
                 path = os.path.join(dirpath, name)
                 if os.path.isfile(path):  # not a dangling link or a pipe
                     yield path
-            elif not ext and not name.startswith("."):
+            elif not ext and not name.startswith(".") and name not in WRAPPERS:
                 path = os.path.join(dirpath, name)
                 if os.path.isfile(path) and _shell_script(path):
                     yield path
