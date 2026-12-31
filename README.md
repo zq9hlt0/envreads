@@ -4,6 +4,8 @@ Checks that the environment variables your code reads match the files that docum
 
 Config drift is common: a new `os.environ["X"]` ships without an entry in `.env.example`, an old entry stays after the code stopped reading it, or the example shows a different default than the code uses. `envreads` finds these by reading source files. It never imports or runs your code, and it has no dependencies.
 
+It reads Python, JavaScript and TypeScript, Go, Rust, Ruby, PHP, Java, Kotlin, C# and Docker Compose files.
+
 ## Use
 
 ```
@@ -71,7 +73,7 @@ Documentation:
 | `required-empty` | the code reads `X` with no fallback, the example gives it an empty value |
 | `default-mismatch` | the code default for `X` differs from the value in the example |
 
-A read with no fallback is Python `os.environ["X"]`, a settings field with no default, or `$X`, `${X}`, `${X?message}` and `${X:?message}` in a Compose file. A variable used inside another one's default (`${A:-$B}`) is not treated as required. A Compose default is compared with the example value like a code default.
+A read with no fallback is one of these: Python `os.environ["X"]`, a settings field or a decouple, django-environ or environs call with no default; Rust `env!`, or a `std::env` read followed by `?`, `unwrap` or `expect`; Ruby `ENV.fetch("X")` with no default or block, and `fetch_values`; Kotlin `!!`, `getValue`, `?: throw` or `?: error(...)`; C# `?? throw`; or `$X`, `${X}`, `${X?message}` and `${X:?message}` in a Compose file. JavaScript, Go and PHP reads never count, since an unset name just comes back empty. A variable used inside another one's default (`${A:-$B}`) is not treated as required. A Compose default is compared with the example value like a code default.
 
 Compose files are read for the variables they take from your shell or `.env`, so `HOME`, `PATH`, `PWD`, `SHELL` and `USER` are left out, and `COMPOSE_*` settings in a dotenv file are not reported as unused.
 
@@ -89,7 +91,7 @@ The same problem at several read sites is reported once, with a count of the oth
 --no-fail         exit 0 even when findings exist
 ```
 
-`node_modules`, `.git`, `.yarn`, virtualenvs, `build`, `dist` and `vendor` are skipped by default. A directory
+`node_modules`, `.git`, `.yarn`, `.next`, virtualenvs and `site-packages`, `build`, `dist`, `target`, `vendor` and tool caches are skipped by default. A directory
 named `env` or `venv` counts as a virtualenv only if it holds `pyvenv.cfg`, `conda-meta` or an activate
 script, so source directories such as `lib/env/` are read.
 
