@@ -13,6 +13,7 @@ from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tupl
 from .compose import is_compose_file, scan_compose
 from .model import Read
 from .rust import RUST_EXT, build_variables, constants, scan_rust
+from .php import PHP_EXT, scan_php
 from .ruby import RUBY_EXT, RUBY_FILES, TEMPLATE_EXT, scan_ruby, scan_template
 from .settings import imported_names, settings_reads
 
@@ -57,7 +58,7 @@ def iter_source_files(root: str, excludes: Sequence[str]) -> Iterator[str]:
         for name in sorted(filenames):
             ext = os.path.splitext(name)[1].lower()
             if (ext in PY_EXT or ext in JS_EXT or ext in GO_EXT or is_compose_file(name)
-                    or ext in RUBY_EXT or ext in RUST_EXT or name in RUBY_FILES or ext in TEMPLATE_EXT):
+                    or ext in PHP_EXT or ext in RUBY_EXT or ext in RUST_EXT or name in RUBY_FILES or ext in TEMPLATE_EXT):
                 path = os.path.join(dirpath, name)
                 if os.path.isfile(path):  # not a dangling link or a pipe
                     yield path
@@ -917,6 +918,8 @@ def scan_reads(root: str, excludes: Sequence[str] = DEFAULT_EXCLUDES,
             reads.extend(scan_compose(rel, text))
         elif ext in RUST_EXT:
             rust.append((rel, text))
+        elif ext in PHP_EXT:
+            reads.extend(scan_php(rel, text))
         elif ext in RUBY_EXT or name in RUBY_FILES:
             reads.extend(scan_ruby(rel, text))
         elif ext in TEMPLATE_EXT:
