@@ -311,6 +311,12 @@ class Checks(unittest.TestCase):
         self.assertEqual(run(root).findings, [])
 
 
+class EmptyValueComment(unittest.TestCase):
+    def test_a_comment_after_a_blank_is_not_the_value(self):
+        docs = parse_dotenv(".env.example", "A= # note\n# B= # note\nC=#hash\nD=x # note\n")
+        self.assertEqual([d.value for d in docs], ["", "", "#hash", "x"])
+
+
 class DanglingLink(unittest.TestCase):
     def test_a_link_to_a_missing_file_is_skipped(self):
         with tempfile.TemporaryDirectory() as root:

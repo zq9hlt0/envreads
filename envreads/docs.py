@@ -49,7 +49,10 @@ def parse_dotenv(rel: str, text: str) -> List[Doc]:
         name = m.group(2)
         if commented and not re.fullmatch(r"[A-Z][A-Z0-9_]*", name):
             continue  # prose such as "# note=..." is not a variable
-        docs.append(Doc(name, rel, lineno, _unquote(m.group(3)), commented))
+        value = m.group(3)
+        if value.startswith("#") and line[: m.start(3)].endswith((" ", "\t")):
+            value = ""  # "NAME= # note" has no value
+        docs.append(Doc(name, rel, lineno, _unquote(value), commented))
     return docs
 
 
