@@ -1,3 +1,4 @@
+import gc
 import os
 import tempfile
 import sys
@@ -348,6 +349,19 @@ class VariantExampleTests(unittest.TestCase):
                 with open(os.path.join(root, name), "w") as handle:
                     handle.write(text)
             self.assertEqual([(f.kind, f.name) for f in run(root).findings], [("undocumented", "C")])
+
+
+class CycleCollectionTests(unittest.TestCase):
+    def test_run_leaves_the_collector_as_it_found_it(self):
+        with tempfile.TemporaryDirectory() as root:
+            run(root)
+            self.assertTrue(gc.isenabled())
+            gc.disable()
+            try:
+                run(root)
+                self.assertFalse(gc.isenabled())
+            finally:
+                gc.enable()
 
 
 if __name__ == "__main__":

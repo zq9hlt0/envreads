@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import gc
 import os
 import re
 from collections import defaultdict
+from contextlib import contextmanager
 from dataclasses import replace
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Iterator
 
 from .compose import is_compose_file
 from .docs import is_dotenv_doc, scan_docs
@@ -109,9 +111,24 @@ def _merge_repeats(findings: Sequence[Finding]) -> List[Finding]:
     return out
 
 
+@contextmanager
+def _no_cycle_collection() -> Iterator[None]:
+    """Every parsed file is kept until the end, so the cycle collector would only
+    rescan a growing pile of syntax trees. On a large project that was most of
+    the run time."""
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if was_enabled:
+            gc.enable()
+
+
 def run(root: str, excludes: Sequence[str] = DEFAULT_EXCLUDES, ignore: Sequence[str] = ()) -> Report:
     skipped: List[str] = []
-    reads, count = scan_reads(root, excludes, skipped)
+    with _no_cycle_collection():
+        reads, count = scan_reads(root, excludes, skipped)
     docs, files = scan_docs(root, excludes)
     reads = resolve_names(reads, [d.name for d in docs])
     report = Report(reads=[r for r in reads if r.name is not None],

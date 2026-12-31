@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import ast
-from typing import Dict, List, Optional, Sequence, Set, Tuple
+from typing import Dict, List, Optional, Sequence, Set, Tuple, Iterator
 
 from .model import Read
 
@@ -20,6 +20,21 @@ class _Class:
         self.ancestors: Set[int] = set()  # ids of the settings classes it extends
 
 
+def _statements(tree: ast.AST) -> Iterator[ast.AST]:
+    """The tree's statements in source order. Classes and imports are always
+    statements, and leaving expressions unvisited is much quicker than ast.walk."""
+    stack = [tree]
+    while stack:
+        node = stack.pop()
+        yield node
+        children: list = []
+        for name in ("body", "handlers", "orelse", "finalbody", "cases"):
+            value = getattr(node, name, None)
+            if isinstance(value, list):
+                children.extend(value)
+        stack.extend(reversed(children))
+
+
 class _Module:
     """The classes and imports of one file."""
 
@@ -30,7 +45,7 @@ class _Module:
         # local name -> its (line, class or (level, module, name) import), in line order
         self.names: Dict[str, List[Tuple[int, object]]] = {}
         self.pydantic: Dict[str, bool] = {}  # spelling of BaseSettings -> is pydantic v1
-        for node in ast.walk(tree):
+        for node in _statements(tree):
             if isinstance(node, ast.ClassDef):
                 self.classes.append(node)
                 self.names.setdefault(node.name, []).append((node.lineno, node))
@@ -277,7 +292,9 @@ def settings_reads(files: Sequence[Tuple[str, ast.AST]]) -> List[Read]:
             if id(node) in cls.ancestors and \
                     cls.options.get("env_prefix") != parent.options.get("env_prefix"):
                 reprefixed.add(id(node))
-    called = {_tail(n.func) for m in modules for n in ast.walk(m.tree) if isinstance(n, ast.Call)}
+    # walking every expression is slow, so only when some base is in question
+    called = {_tail(n.func) for m in modules for n in ast.walk(m.tree)
+              if isinstance(n, ast.Call)} if reprefixed else set()
 
     reads: Dict[Read, None] = {}  # inherited fields repeat; keep one of each
     for _, node, cls in found:
