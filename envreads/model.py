@@ -25,6 +25,7 @@ class Read:
     choices: Tuple[str, ...] = ()
     nested: Optional[str] = None
     number: bool = False  # the default is a number, so 30 and 30.0 agree
+    accepts_empty: bool = False  # shell ${X?}: unset is an error, empty is allowed
 
 
 @dataclass(frozen=True)

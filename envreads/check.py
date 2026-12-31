@@ -64,7 +64,7 @@ def check(reads: Sequence[Read], docs: Sequence[Doc], ignore: Sequence[str] = ()
                     "required-commented", r.name,
                     "read with no fallback at %s:%d, but %s only lists it commented out, so a copy of the file leaves it unset" % (r.path, r.line, e.path),
                     e.path, e.line))
-            elif all((e.value or "") == "" for e in active):
+            elif not r.accepts_empty and all((e.value or "") == "" for e in active):
                 e = active[0]
                 findings.append(Finding(
                     "required-empty", r.name,

@@ -20,6 +20,7 @@ from .jvm import JVM_EXT, constants as jvm_constants, scan_jvm
 from .php import PHP_EXT, scan_php
 from .ruby import RUBY_EXT, RUBY_FILES, TEMPLATE_EXT, scan_ruby, scan_template
 from .settings import imported_names, settings_reads
+from .shell import SHELL_EXT, has_shell_shebang, scan_shell
 
 DEFAULT_EXCLUDES = (
     ".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv",
@@ -61,12 +62,24 @@ def iter_source_files(root: str, excludes: Sequence[str]) -> Iterator[str]:
         dirnames[:] = subdirs(dirpath, dirnames, excl)
         for name in sorted(filenames):
             ext = os.path.splitext(name)[1].lower()
-            if (ext in PY_EXT or ext in JS_EXT or ext in GO_EXT or is_compose_file(name)
+            if (ext in SHELL_EXT or ext in PY_EXT or ext in JS_EXT or ext in GO_EXT or is_compose_file(name)
                     or ext in PHP_EXT or ext in JVM_EXT or ext in CS_EXT or ext in RUBY_EXT or ext in RUST_EXT or name in RUBY_FILES or ext in TEMPLATE_EXT
                     or is_msbuild_file(name)):
                 path = os.path.join(dirpath, name)
                 if os.path.isfile(path):  # not a dangling link or a pipe
                     yield path
+            elif not ext and not name.startswith("."):
+                path = os.path.join(dirpath, name)
+                if os.path.isfile(path) and _shell_script(path):
+                    yield path
+
+
+def _shell_script(path: str) -> bool:
+    try:
+        with open(path, "rb") as handle:
+            return has_shell_shebang(handle.readline(256).decode("utf-8-sig", errors="replace"))
+    except OSError:
+        return False
 
 
 def _read_text(path: str) -> str:
@@ -1017,6 +1030,8 @@ def scan_reads(root: str, excludes: Sequence[str] = DEFAULT_EXCLUDES,
                     skipped.append(rel)
         elif ext in JS_EXT:
             reads.extend(scan_js(rel, text))
+        elif ext in SHELL_EXT or (not ext and has_shell_shebang(text.partition("\n")[0])):
+            reads.extend(scan_shell(rel, text))
         elif ext in GO_EXT:
             reads.extend(scan_go(rel, text))
         elif is_compose_file(name):
