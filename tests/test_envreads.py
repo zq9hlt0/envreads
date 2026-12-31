@@ -333,5 +333,22 @@ class Cli(unittest.TestCase):
         self.assertEqual(main([root, "--only", "unused"]), 0)
 
 
+
+class VariantExampleTests(unittest.TestCase):
+    def test_variants_document_names_and_nothing_else(self):
+        with tempfile.TemporaryDirectory() as root:
+            files = {
+                "app.py": 'import os\nos.environ["A"]\nos.getenv("B", "x")\nos.getenv("C")\n',
+                ".env.example": "A=1\n",
+                ".env.example.complete": "B=y\nUNREAD=1\n",
+                ".env.testing.example": "A=\n",
+                ".env.example.bak": "C=1\n",
+            }
+            for name, text in files.items():
+                with open(os.path.join(root, name), "w") as handle:
+                    handle.write(text)
+            self.assertEqual([(f.kind, f.name) for f in run(root).findings], [("undocumented", "C")])
+
+
 if __name__ == "__main__":
     unittest.main()

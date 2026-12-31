@@ -15,6 +15,14 @@ DOTENV_PATTERNS = (
     "env.example", "env.sample", "example.env", "sample.env", "*.env.example", "*.env.sample",
 )
 
+# Variants such as .env.example.complete or .env.testing.example hold other
+# settings on purpose, so they only count as naming a variable.
+VARIANT_PATTERNS = (
+    ".env.*.example", ".env.*.sample", ".env.*.template", ".env.*.dist",
+    ".env.example.*", ".env.sample.*", ".env.template.*",
+)
+_BACKUPS = (".bak", ".backup", ".old", ".orig", ".rej", ".swp", "~")
+
 _ASSIGN = re.compile(r"^\s*(#\s*)?(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$")
 _MD_TICK = re.compile(r"`([A-Z][A-Z0-9_]{2,})(?:=([^`]*))?`")
 _MD_ASSIGN = re.compile(r"^\s*(?:export\s+)?([A-Z][A-Z0-9_]{2,})=(\S.*?)?\s*$")
@@ -30,6 +38,12 @@ def _unquote(v: str) -> str:
 
 def is_dotenv_doc(name: str) -> bool:
     return any(fnmatch.fnmatch(name, p) for p in DOTENV_PATTERNS)
+
+
+def is_variant_doc(name: str) -> bool:
+    if is_dotenv_doc(name) or name.endswith(_BACKUPS):
+        return False
+    return any(fnmatch.fnmatch(name, p) for p in VARIANT_PATTERNS)
 
 
 def is_markdown_doc(rel: str) -> bool:
@@ -77,7 +91,7 @@ def scan_docs(root: str, excludes: Sequence[str] = DEFAULT_EXCLUDES) -> Tuple[Li
         for name in sorted(filenames):
             path = os.path.join(dirpath, name)
             rel = os.path.relpath(path, base).replace(os.sep, "/")
-            if is_dotenv_doc(name):
+            if is_dotenv_doc(name) or is_variant_doc(name):
                 docs.extend(parse_dotenv(rel, _read_text(path)))
                 files.append(rel)
             elif is_markdown_doc(rel):

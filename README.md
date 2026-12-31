@@ -56,6 +56,7 @@ Code reads, found without running anything:
 Documentation:
 
 - Dotenv-style files: `.env.example`, `.env.sample`, `.env.template`, `.env.dist`, `example.env` and similar. Commented lines like `# X=value` count as entries marked optional.
+- Variants of those, such as `.env.example.complete` or `.env.testing.example`: they count for the `undocumented` check only, since their values and extra entries differ on purpose.
 - Markdown files named README, or under `docs/`: names in backticks, and `X=value` lines.
 
 ## What it reports
