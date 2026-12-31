@@ -6,6 +6,7 @@ import ast
 import io
 import os
 import re
+import xml.etree.ElementTree as ET
 import tokenize
 from bisect import bisect_right
 from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
@@ -13,7 +14,8 @@ from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tupl
 from .compose import is_compose_file, scan_compose
 from .model import Read
 from .rust import RUST_EXT, build_variables, constants, scan_rust
-from .csharp import CS_EXT, constants as cs_constants, imports_globally, scan_csharp
+from .csharp import (CS_EXT, constants as cs_constants, imports_globally, is_msbuild_file, msbuild_imports,
+                     scan_csharp)
 from .jvm import JVM_EXT, constants as jvm_constants, scan_jvm
 from .php import PHP_EXT, scan_php
 from .ruby import RUBY_EXT, RUBY_FILES, TEMPLATE_EXT, scan_ruby, scan_template
@@ -60,7 +62,8 @@ def iter_source_files(root: str, excludes: Sequence[str]) -> Iterator[str]:
         for name in sorted(filenames):
             ext = os.path.splitext(name)[1].lower()
             if (ext in PY_EXT or ext in JS_EXT or ext in GO_EXT or is_compose_file(name)
-                    or ext in PHP_EXT or ext in JVM_EXT or ext in CS_EXT or ext in RUBY_EXT or ext in RUST_EXT or name in RUBY_FILES or ext in TEMPLATE_EXT):
+                    or ext in PHP_EXT or ext in JVM_EXT or ext in CS_EXT or ext in RUBY_EXT or ext in RUST_EXT or name in RUBY_FILES or ext in TEMPLATE_EXT
+                    or is_msbuild_file(name)):
                 path = os.path.join(dirpath, name)
                 if os.path.isfile(path):  # not a dangling link or a pipe
                     yield path
@@ -930,13 +933,23 @@ def scan_reads(root: str, excludes: Sequence[str] = DEFAULT_EXCLUDES,
     rust: List[Tuple[str, str]] = []  # constants can be declared in another file
     jvm: List[Tuple[str, str]] = []  # and so can Java and Kotlin ones
     csharp: List[Tuple[str, str]] = []
+    msbuild_static = False  # System.Environment imported by a project file
     base = os.path.abspath(root)
     rel_base = base if os.path.isdir(base) else os.path.dirname(base)
     for path in iter_source_files(root, excludes):
         rel = os.path.relpath(path, rel_base).replace(os.sep, "/")
         ext = os.path.splitext(path)[1].lower()
-        text = _read_text(path)
         name = os.path.basename(path)
+        if is_msbuild_file(name):  # settings, not code: not counted as scanned
+            with open(path, "rb") as fh:
+                data = fh.read()
+            try:
+                msbuild_static = msbuild_imports(data) or msbuild_static
+            except (ET.ParseError, ValueError):
+                if skipped is not None and b"System.Environment" in data:
+                    skipped.append(rel)
+            continue
+        text = _read_text(path)
         if ext in TEMPLATE_EXT and not is_compose_file(name):
             # YAML and other templates count as code only when they have ERB tags
             if "<%" not in text:
@@ -975,7 +988,7 @@ def scan_reads(root: str, excludes: Sequence[str] = DEFAULT_EXCLUDES,
     for rel, text in jvm:
         reads.extend(scan_jvm(rel, text, named))
     cs_named = cs_constants(csharp)
-    bare = imports_globally(csharp)
+    bare = msbuild_static or imports_globally(csharp)
     for rel, text in csharp:
         reads.extend(scan_csharp(rel, text, cs_named, bare))
     reads.extend(_project_reads(trees))

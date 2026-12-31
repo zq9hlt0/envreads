@@ -5,6 +5,7 @@ import unittest
 
 from envreads.check import run
 from envreads.csharp import scan_csharp
+from envreads.scan import scan_reads
 
 
 def reads(source):
@@ -63,6 +64,55 @@ class CSharpReads(unittest.TestCase):
                 with open(os.path.join(root, name), "w") as handle:
                     handle.write(text)
             self.assertEqual([r.name for r in run(root).reads], ["A"])
+
+    def scan(self, files):
+        with tempfile.TemporaryDirectory() as root:
+            for name, data in files.items():
+                path = os.path.join(root, name)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "wb") as handle:
+                    handle.write(data if isinstance(data, bytes) else data.encode())
+            skipped = []
+            reads, count = scan_reads(root, skipped=skipped)
+            return [r.name for r in reads], count, skipped
+
+    def test_project_file_static_using(self):
+        code = 'var a = GetEnvironmentVariable("API_URL");\n'
+        item = '<Using Include="System.Environment" Static="true" />'
+        sdk = '<Project Sdk="Microsoft.NET.Sdk"><ItemGroup>%s</ItemGroup></Project>\n'
+        for name, data in (
+            ("App.csproj", sdk % item),
+            ("App.CSPROJ", sdk % item),
+            ("Directory.Build.props", sdk % item),
+            ("App.csproj", (sdk % item).encode("utf-16")),
+            ("App.csproj", sdk % ('<Using Include="System.Math;global::System.Environment">'
+                                  '<Static>True</Static></Using>')),
+            ("App.csproj", '<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">'
+                           '<ItemGroup>%s</ItemGroup></Project>' % item),
+        ):
+            self.assertEqual(self.scan({name: data, "A.cs": code}), (["API_URL"], 1, []), data)
+
+    def test_project_files_that_import_nothing(self):
+        code = 'var a = GetEnvironmentVariable("API_URL");\n'
+        for item in ('<Using Include="System.Environment" />',
+                     '<Using Include="System.Environment" Static="false" />',
+                     '<Using Include="System.EnvironmentVariableTarget" Static="true" />',
+                     '<!-- <Using Include="System.Environment" Static="true" /> -->',
+                     '<Using Remove="System.Environment" />'):
+            files = {"App.csproj": "<Project><ItemGroup>%s</ItemGroup></Project>" % item, "A.cs": code}
+            self.assertEqual(self.scan(files), ([], 1, []), item)
+
+    def test_project_import_keeps_own_method_and_excludes(self):
+        project = '<Project><ItemGroup><Using Include="System.Environment" Static="true" /></ItemGroup></Project>'
+        own = 'string GetEnvironmentVariable(string n) => n;\nGetEnvironmentVariable("NO");\n'
+        self.assertEqual(self.scan({"App.csproj": project, "Own.cs": own}), ([], 1, []))
+        self.assertEqual(self.scan({"node_modules/x/App.csproj": project,
+                                    "A.cs": 'GetEnvironmentVariable("NO");\n'}), ([], 1, []))
+
+    def test_unreadable_project_file_is_reported(self):
+        broken = '<Project><ItemGroup><Using Include="System.Environment" Static="true">'
+        self.assertEqual(self.scan({"App.csproj": broken}), ([], 0, ["App.csproj"]))
+        self.assertEqual(self.scan({"App.csproj": "<Project>"}), ([], 0, []))
 
     def test_long_unclosed_input_is_quick(self):
         for piece in ('Environment.GetEnvironmentVariable(', '$"{', '"', '/*', '{', '@"', '$$"""{{', '$', '@$'):

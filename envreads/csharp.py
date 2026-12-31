@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import xml.etree.ElementTree as ET
 from bisect import bisect_right
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
@@ -144,6 +145,27 @@ def constants(files: Sequence[Tuple[str, str]]) -> Dict[str, Optional[str]]:
 def imports_globally(files: Sequence[Tuple[str, str]]) -> bool:
     """Whether any file makes System.Environment's methods bare names everywhere."""
     return any("System.Environment" in text and _GLOBAL.search(_strip(text)) for _, text in files)
+
+
+def is_msbuild_file(name: str) -> bool:
+    name = name.lower()
+    return name.endswith(".csproj") or name == "directory.build.props"
+
+
+def msbuild_imports(data: bytes) -> bool:
+    """Whether a project file has a static Using item for System.Environment.
+
+    Raises ET.ParseError or ValueError for XML that cannot be read."""
+    for element in ET.fromstring(data).iter():
+        if element.tag.rsplit("}", 1)[-1] != "Using":
+            continue
+        static = element.get("Static") or "".join(
+            child.text or "" for child in element if child.tag.rsplit("}", 1)[-1] == "Static")
+        included = element.get("Include", "").split(";")
+        if static.strip().lower() == "true" and any(
+                item.strip() in ("System.Environment", "global::System.Environment") for item in included):
+            return True
+    return False
 
 
 def scan_csharp(path: str, text: str, shared: Optional[Dict[str, Optional[str]]] = None,
