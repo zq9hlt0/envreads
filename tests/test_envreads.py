@@ -311,6 +311,13 @@ class Checks(unittest.TestCase):
         self.assertEqual(run(root).findings, [])
 
 
+class DanglingLink(unittest.TestCase):
+    def test_a_link_to_a_missing_file_is_skipped(self):
+        with tempfile.TemporaryDirectory() as root:
+            os.symlink("gone.js", os.path.join(root, "sw.js"))
+            self.assertEqual(run(root).files_scanned, 0)
+
+
 class Cli(unittest.TestCase):
     def test_exit_codes(self):
         root = project({"app.py": "import os\nos.getenv('A')\n"})

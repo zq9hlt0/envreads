@@ -55,7 +55,9 @@ def iter_source_files(root: str, excludes: Sequence[str]) -> Iterator[str]:
         for name in sorted(filenames):
             ext = os.path.splitext(name)[1].lower()
             if ext in PY_EXT or ext in JS_EXT or ext in GO_EXT or is_compose_file(name):
-                yield os.path.join(dirpath, name)
+                path = os.path.join(dirpath, name)
+                if os.path.isfile(path):  # not a dangling link or a pipe
+                    yield path
 
 
 def _read_text(path: str) -> str:
