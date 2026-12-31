@@ -928,8 +928,13 @@ def scan_js(path: str, text: str) -> List[Read]:
 
 # ---------------------------------------------------------------- Go
 
-_GO_LITERAL = re.compile(r"os\.(?:Getenv|LookupEnv)\(\s*\"([^\"\\]*)\"\s*\)")
-_GO_ANY = re.compile(r"os\.(?:Getenv|LookupEnv)\(")
+_GO_LITERAL = re.compile(r"(?:os\.(?:Getenv|LookupEnv)|\bsyscall\.Getenv)\(\s*\"([^\"\\]*)\"\s*\)")
+_GO_ANY = re.compile(r"(?:os\.(?:Getenv|LookupEnv)|\bsyscall\.Getenv)\(")
+# os.ExpandEnv and the one string it is given, interpreted or raw
+_GO_EXPAND = re.compile(r"\bos\.ExpandEnv\(")
+_GO_EXPANDED = re.compile(r"\s*(?:\"((?:\\.|[^\"\\\n])*)\"|`([^`]*)`)\s*,?\s*\)")
+# ${X} or $X; the last branch steps over "$$", "$1" and the like, as Go does
+_GO_REFERENCE = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*)|.)", re.ASCII | re.S)
 # Comments, then the three kinds of literal, so that none is read inside another.
 _GO_SKIP = re.compile(
     r"//[^\n]*|/\*.*?(?:\*/|\Z)|\"(?:\\.|[^\"\\\n])*\"?|`[^`]*`?|'(?:\\.|[^'\\\n])*'?", re.S)
@@ -943,7 +948,9 @@ def _go_code(text: str) -> str:
 def scan_go(path: str, text: str) -> List[Read]:
     reads: List[Read] = []
     code = _go_code(text).split("\n")
+    offset = 0
     for lineno, (line, bare) in enumerate(zip(text.split("\n"), code), 1):
+        start, offset = offset, offset + len(line) + 1
         def written(m: "re.Match[str]") -> bool:  # not in a comment or a string
             return bare[m.start()] != " "
 
@@ -954,6 +961,16 @@ def scan_go(path: str, text: str) -> List[Read]:
         for m in filter(written, _GO_ANY.finditer(line)):
             if not any(a <= m.start() < b for a, b in spans):
                 reads.append(Read(None, path, lineno, False))
+        for m in filter(written, _GO_EXPAND.finditer(line)):
+            # matched against the whole text: a raw string can run over lines
+            arg = _GO_EXPANDED.match(text, start + m.end())
+            if arg is None:
+                reads.append(Read(None, path, lineno, False))
+                continue
+            for ref in _GO_REFERENCE.finditer(arg.group(1) if arg.group(2) is None else arg.group(2)):
+                name = ref.group(1) or ref.group(2)
+                if name:
+                    reads.append(Read(name, path, lineno, False))
     return reads
 
 

@@ -261,6 +261,22 @@ class GoReads(unittest.TestCase):
         src = 'a := os.Getenv("A")\nb, ok := os.LookupEnv("B")\nc := os.Getenv(k)\n// os.Getenv("Z")\n'
         self.assertEqual(names(scan_go("m.go", src)), ["?", "A", "B"])
 
+    def test_syscall_getenv(self):
+        src = ('v, ok := syscall.Getenv("A")\nsyscall.Getenv(k)\n'
+               '// syscall.Getenv("NO")\ns := "syscall.Getenv(x)"\nmysyscall.Getenv("NO")\n')
+        self.assertEqual([(r.name, r.line) for r in scan_go("m.go", src)], [("A", 1), (None, 2)])
+
+    def test_expand_env(self):
+        src = ('os.ExpandEnv("${DATA_DIR}/cache"); os.ExpandEnv("$API_URL")\n'
+               'os.ExpandEnv(`$A\n${B}_x`)\n'
+               'os.ExpandEnv(\n\t"$C\\n$D-$$E $1F 5$ ${G:-x} ${}",\n)\n'
+               'os.ExpandEnv("plain"); os.ExpandEnv(path); os.ExpandEnv("$NO" + x)\n'
+               '// os.ExpandEnv("$NO")\n'
+               's := `os.ExpandEnv("$NO")`\n')
+        found = [(r.name, r.line) for r in scan_go("m.go", src)]
+        self.assertEqual(found, [("DATA_DIR", 1), ("API_URL", 1), ("A", 2), ("B", 2),
+                                 ("C", 4), ("D", 4), (None, 7), (None, 7)])
+
 
 class DocParsing(unittest.TestCase):
     def test_dotenv(self):
