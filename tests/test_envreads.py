@@ -73,6 +73,30 @@ class JsReads(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertEqual(scan_js("a.ts", source), [])
 
+    def test_bun_env(self):
+        source = ('Bun.env.A; Bun.env["B"] || "x"\n'
+                  'const { C, D = "4" } = Bun.env\n'
+                  'const env = Bun.env; env.E\n'
+                  'globalThis.Bun?.env.F; Bun.env[name]; Bun.env.MODE\n'
+                  '// Bun.env.NO\n'
+                  'const s = "Bun.env.NO"; NotBun.env.NO\n')
+        found = {(r.name, r.default) for r in scan_js("a.ts", source)}
+        self.assertEqual(found, {("A", None), ("B", "x"), ("C", None), ("D", "4"), ("E", None),
+                                 ("F", None), ("MODE", None), (None, None)})
+
+    def test_deno_env(self):
+        source = ('Deno.env.get("A"); Deno.env.has(\'B\') || "no default"\n'
+                  'const c = Deno.env.get(`C`) ?? "3"\n'
+                  'const d = Deno.env.get(\n  "D",\n) || "4"\n'
+                  'Deno.env.get(name); Deno.env.get(`P_${n}`)\n'
+                  '// Deno.env.get("NO")\n'
+                  '/* Deno.env.get("NO") */\n'
+                  'const s = \'Deno.env.get("NO")\'; const t = `${Deno.env.get("E")}`\n'
+                  'Deno.env.set("NO", "1"); Deno.env.delete("NO"); MyDeno.env.get("NO")\n')
+        found = [(r.name, r.line, r.default) for r in scan_js("a.ts", source)]
+        self.assertEqual(found, [("A", 1, None), ("B", 1, None), ("C", 2, "3"), ("D", 3, "4"),
+                                 (None, 6, None), (None, 6, None), ("E", 9, None)])
+
     def test_same_names_from_process_env_are_reads(self):
         source = ("process.env.MODE; process.env['DEV']\n"
                   "const { PROD } = process.env\n"

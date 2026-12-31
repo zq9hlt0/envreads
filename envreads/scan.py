@@ -506,7 +506,10 @@ def scan_python(path: str, text: str) -> List[Read]:
 # ---------------------------------------------------------------- JS / TS
 
 _NAME = r"[A-Za-z_][A-Za-z0-9_]*"
-_JS_ENV = r"(?:process\??\.env|import\.meta\.env)"
+_JS_ENV = r"(?:process\??\.env|import\.meta\.env|(?<![A-Za-z0-9_$])Bun\??\.env)"
+# Deno reads through calls instead: Deno.env.get("X"), Deno.env.has("X")
+_DENO_CALL = re.compile(r"(?<![A-Za-z0-9_$])Deno\??\.env\??\.(get|has)(?:\?\.)?\(")
+_DENO_NAME = re.compile(r"\s*(['\"`])((?:(?!\1)[^\\\n])*)\1\s*,?\s*\)")
 _JS_DOT = re.compile(_JS_ENV + r"\??\.(" + _NAME + r")(?![A-Za-z0-9_])")
 _JS_BRACKET = re.compile(_JS_ENV + r"(?:\?\.)?\[\s*(['\"`])((?:(?!\1).)*)\1\s*\]")
 _JS_ANY_BRACKET = re.compile(_JS_ENV + r"(?:\?\.)?\[")
@@ -522,7 +525,7 @@ def _js_comment_line(line: str) -> bool:
 
 # const { A, B = "x", C: c } = process.env
 _JS_ENV_ASSIGN = re.compile(
-    r"=\s*(?:process\.env|import\.meta\.env)(?![A-Za-z0-9_$]|\s*(?:\?\.|\.|\[))")
+    r"=\s*(?:process\.env|import\.meta\.env|Bun\.env)(?![A-Za-z0-9_$]|\s*(?:\?\.|\.|\[))")
 _JS_PATTERN_START = re.compile(r"(?:\b(?:const|let|var)\s*|[(,]\s*)(?=\{)")
 _JS_PATTERN_LIMIT = 4000  # characters; longer than any destructuring list
 _JS_ANNOTATED = re.compile(r"\}\s*:")
@@ -657,7 +660,7 @@ def _js_destructured(path: str, text: str, assigns: Iterable["re.Match[str]"],
 # ---------------------------------------- const env = process.env
 
 _JS_ALIAS = re.compile(
-    r"\bconst\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=;\n]*)?=\s*(?:process\.env|import\.meta\.env)"
+    r"\bconst\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=;\n]*)?=\s*(?:process\.env|import\.meta\.env|Bun\.env)"
     r"(?![A-Za-z0-9_$]|\s*(?:\?\.|\.|\[))")
 _JS_TOKEN = re.compile(r"//|/\*|['\"`/{}]")
 _JS_REGEX = re.compile(r"/(?![*/>])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\[\n])+/")
@@ -886,6 +889,14 @@ def scan_js(path: str, text: str) -> List[Read]:
         for m in filter(written, _JS_ANY_BRACKET.finditer(line)):
             if not any(a <= m.start() < b for a, b in covered):
                 reads.append(Read(None, path, lineno, False))
+        for m in filter(written, _DENO_CALL.finditer(line)):
+            # matched against the whole text: formatters wrap long calls
+            arg = _DENO_NAME.match(text, start + m.end())
+            if arg is None or (arg.group(1) == "`" and "${" in arg.group(2)):
+                reads.append(Read(None, path, lineno, False))
+                continue
+            d = _JS_DEFAULT.match(text, arg.end()) if m.group(1) == "get" else None
+            reads.append(Read(arg.group(2), path, lineno, False, d.group(2) if d else None, bool(d)))
     return (reads + _js_destructured(path, text, _JS_ENV_ASSIGN.finditer(text))
             + _js_aliased(path, text))
 
