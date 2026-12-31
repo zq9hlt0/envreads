@@ -13,7 +13,7 @@ from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tupl
 from .compose import is_compose_file, scan_compose
 from .model import Read
 from .rust import RUST_EXT, build_variables, constants, scan_rust
-from .csharp import CS_EXT, constants as cs_constants, scan_csharp
+from .csharp import CS_EXT, constants as cs_constants, imports_globally, scan_csharp
 from .jvm import JVM_EXT, constants as jvm_constants, scan_jvm
 from .php import PHP_EXT, scan_php
 from .ruby import RUBY_EXT, RUBY_FILES, TEMPLATE_EXT, scan_ruby, scan_template
@@ -940,8 +940,9 @@ def scan_reads(root: str, excludes: Sequence[str] = DEFAULT_EXCLUDES,
     for rel, text in jvm:
         reads.extend(scan_jvm(rel, text, named))
     cs_named = cs_constants(csharp)
+    bare = imports_globally(csharp)
     for rel, text in csharp:
-        reads.extend(scan_csharp(rel, text, cs_named))
+        reads.extend(scan_csharp(rel, text, cs_named, bare))
     reads.extend(_project_reads(trees))
     reads.extend(settings_reads(trees))
     return reads, count

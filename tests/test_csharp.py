@@ -54,6 +54,16 @@ class CSharpReads(unittest.TestCase):
         self.assertEqual(names(source), ["A"])
         self.assertEqual(names('GetEnvironmentVariable("A");'), [])
 
+    def test_global_using_static_covers_other_files(self):
+        with tempfile.TemporaryDirectory() as root:
+            files = {"Usings.cs": "global using static System.Environment;\n",
+                     "A.cs": 'var a = GetEnvironmentVariable("A");\n',
+                     "Own.cs": 'string GetEnvironmentVariable(string n) => n;\nGetEnvironmentVariable("NO");\n'}
+            for name, text in files.items():
+                with open(os.path.join(root, name), "w") as handle:
+                    handle.write(text)
+            self.assertEqual([r.name for r in run(root).reads], ["A"])
+
     def test_long_unclosed_input_is_quick(self):
         for piece in ('Environment.GetEnvironmentVariable(', '$"{', '"', '/*', '{', '@"', '$$"""{{', '$', '@$'):
             start = time.perf_counter()

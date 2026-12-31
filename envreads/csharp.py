@@ -114,6 +114,8 @@ _DECLARED = re.compile(r"\b(?:const|static\s+readonly|readonly\s+static)\s+strin
 _VALUE = re.compile(r"(?:%s|%s)\s*(?=;|,)" % (_STRING, _NAMEOF))
 _CALL = re.compile(r"(?<![\w.])(?:(?:global\s*::\s*)?System\s*\.\s*)?Environment\s*\.\s*GetEnvironmentVariable\s*\(")
 _STATIC = re.compile(r"\busing\s+static\s+(?:global::)?System\.Environment\s*;")
+_GLOBAL = re.compile(r"\bglobal\s+using\s+static\s+(?:global::)?System\.Environment\s*;")
+_OWN = re.compile(r"\bstring\??\s+GetEnvironmentVariable\s*\(")
 _BARE = re.compile(r"(?<![\w.])GetEnvironmentVariable\s*\(")
 _FALLBACK = re.compile(r"\s*\?\?=?")
 _THROWS = re.compile(r"\s*throw\b")
@@ -139,7 +141,13 @@ def constants(files: Sequence[Tuple[str, str]]) -> Dict[str, Optional[str]]:
     return {name: next(iter(v)) if len(v) == 1 else None for name, v in found.items()}
 
 
-def scan_csharp(path: str, text: str, shared: Optional[Dict[str, Optional[str]]] = None) -> List[Read]:
+def imports_globally(files: Sequence[Tuple[str, str]]) -> bool:
+    """Whether any file makes System.Environment's methods bare names everywhere."""
+    return any("System.Environment" in text and _GLOBAL.search(_strip(text)) for _, text in files)
+
+
+def scan_csharp(path: str, text: str, shared: Optional[Dict[str, Optional[str]]] = None,
+                everywhere: bool = False) -> List[Read]:
     if "GetEnvironmentVariable" not in text:
         return []
     code = _strip(text)
@@ -154,7 +162,8 @@ def scan_csharp(path: str, text: str, shared: Optional[Dict[str, Optional[str]]]
         elif open_at:
             closes[open_at.pop()] = bracket.end()
     calls = list(_CALL.finditer(code))
-    if _STATIC.search(code):
+    # a file with its own method of that name calls that one, not the global import
+    if _STATIC.search(code) or everywhere and not _OWN.search(code):
         calls += [m for m in _BARE.finditer(code)
                   if not re.search(r"\bstring\??\s+$", code[max(0, m.start() - 30):m.start()])]
     reads: List[Read] = []
