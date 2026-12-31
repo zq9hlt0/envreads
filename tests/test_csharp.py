@@ -65,6 +65,39 @@ class CSharpReads(unittest.TestCase):
                     handle.write(text)
             self.assertEqual([r.name for r in run(root).reads], ["A"])
 
+    def test_expand_names_in_a_literal(self):
+        source = ('Environment.ExpandEnvironmentVariables("%DATA_DIR%/x");\n'
+                  'System.Environment.ExpandEnvironmentVariables(@"%APPDATA%\\%ProgramFiles(x86)%");\n'
+                  'Environment.ExpandEnvironmentVariables("\\t%A%%B% 50% or 60%");\n'
+                  'Environment.ExpandEnvironmentVariables("no names");\n'
+                  '// Environment.ExpandEnvironmentVariables("%NO%")\n'
+                  'var s = "Environment.ExpandEnvironmentVariables(\'%NO%\')";\n')
+        self.assertEqual(names(source), ["DATA_DIR", "APPDATA", "ProgramFiles(x86)", "A", "B"])
+
+    def test_expand_of_anything_else_is_dynamic(self):
+        for argument in ("path", '$"%A%/{x}"', '"%A%" + x'):
+            self.assertEqual(names("Environment.ExpandEnvironmentVariables(%s);" % argument), [None], argument)
+
+    def test_indexed_map(self):
+        source = ('var a = Environment.GetEnvironmentVariables()["API_URL"];\n'
+                  'var b = Environment.GetEnvironmentVariables(EnvironmentVariableTarget.User) [ @"B" ];\n'
+                  'var c = Environment.GetEnvironmentVariables()["C"] as string ?? "x";\n'
+                  'var d = Environment.GetEnvironmentVariables()["D"] ?? throw new Exception();\n'
+                  'var e = Environment.GetEnvironmentVariables()[key];\n'
+                  'foreach (var v in Environment.GetEnvironmentVariables()) { }\n')
+        self.assertEqual(reads(source), [("API_URL", False, None), ("B", False, None), ("C", False, "x"),
+                                         ("D", True, None), (None, False, None)])
+
+    def test_new_forms_with_using_static(self):
+        calls = 'ExpandEnvironmentVariables("%A%");\nvar b = GetEnvironmentVariables()["B"];\n'
+        self.assertEqual(names("using static System.Environment;\n" + calls), ["A", "B"])
+        self.assertEqual(names(calls), [])
+        own = ('string ExpandEnvironmentVariables(string s) => s;\n'
+               'IDictionary<string, string> GetEnvironmentVariables() => map;\n')
+        self.assertEqual([r.name for r in scan_csharp("A.cs", own + calls, everywhere=True)], [])
+        one = 'string ExpandEnvironmentVariables(string s) => s;\n'
+        self.assertEqual([r.name for r in scan_csharp("A.cs", one + calls, everywhere=True)], ["B"])
+
     def scan(self, files):
         with tempfile.TemporaryDirectory() as root:
             for name, data in files.items():
@@ -116,7 +149,9 @@ class CSharpReads(unittest.TestCase):
         self.assertEqual(self.scan({"App.csproj": '<?xml version="1.0" encoding="bogus"?><Project/>'}), ([], 0, []))
 
     def test_long_unclosed_input_is_quick(self):
-        for piece in ('Environment.GetEnvironmentVariable(', '$"{', '"', '/*', '{', '@"', '$$"""{{', '$', '@$'):
+        for piece in ('Environment.GetEnvironmentVariable(', '$"{', '"', '/*', '{', '@"', '$$"""{{', '$', '@$',
+                      'Environment.ExpandEnvironmentVariables(@"', 'Environment.ExpandEnvironmentVariables("\\',
+                      'Environment.GetEnvironmentVariables()[', 'IDictionary<'):
             start = time.perf_counter()
             scan_csharp("A.cs", "GetEnvironmentVariable" + piece * 30000)
             self.assertLess(time.perf_counter() - start, 5, piece)

@@ -113,11 +113,20 @@ _ARGUMENT = re.compile(r"\s*(?:%s|%s|%s)\s*(?=[,)])" % (_STRING, _NAMEOF, _CONST
 _LITERAL = re.compile(r"\s*(?:%s)" % _STRING)
 _DECLARED = re.compile(r"\b(?:const|static\s+readonly|readonly\s+static)\s+string\s+(?P<name>[A-Za-z_]\w*)\s*=\s*")
 _VALUE = re.compile(r"(?:%s|%s)\s*(?=;|,)" % (_STRING, _NAMEOF))
-_CALL = re.compile(r"(?<![\w.])(?:(?:global\s*::\s*)?System\s*\.\s*)?Environment\s*\.\s*GetEnvironmentVariable\s*\(")
+_METHODS = r"(?P<method>GetEnvironmentVariables?|ExpandEnvironmentVariables)\s*\("
+_CALL = re.compile(r"(?<![\w.])(?:(?:global\s*::\s*)?System\s*\.\s*)?Environment\s*\.\s*" + _METHODS)
 _STATIC = re.compile(r"\busing\s+static\s+(?:global::)?System\.Environment\s*;")
 _GLOBAL = re.compile(r"\bglobal\s+using\s+static\s+(?:global::)?System\.Environment\s*;")
-_OWN = re.compile(r"\bstring\??\s+GetEnvironmentVariable\s*\(")
-_BARE = re.compile(r"(?<![\w.])GetEnvironmentVariable\s*\(")
+# a method of the same name declared in the file, told apart by what it returns
+_RETURNS_STRING = re.compile(r"\bstring\??\s+$")
+_RETURNS_MAP = re.compile(r"\b(?:(?:IReadOnly|I)?Dictionary(?:<[^<>\n]*>)?|Hashtable)\??\s+$")
+_BARE = re.compile(r"(?<![\w.])" + _METHODS)
+# the string given to ExpandEnvironmentVariables, and each %NAME% in it
+_EXPANDED = re.compile(r'\s*(?:@"(?P<verbatim>(?:[^"]|"")*)"|"(?P<plain>(?:\\.|[^"\\\n])*)")\s*\)')
+_PERCENT = re.compile(r"%([A-Za-z_]\w*(?:\(\w+\))?)%")
+# GetEnvironmentVariables()["NAME"], possibly "as string" before a fallback
+_INDEX = re.compile(r"\s*\[")
+_INDEX_END = re.compile(r"\s*\](?:\s*as\s+string\b)?")
 _FALLBACK = re.compile(r"\s*\?\?=?")
 _THROWS = re.compile(r"\s*throw\b")
 _END = re.compile(r"\s*[),;\]}:]")
@@ -170,7 +179,7 @@ def msbuild_imports(data: bytes) -> bool:
 
 def scan_csharp(path: str, text: str, shared: Optional[Dict[str, Optional[str]]] = None,
                 everywhere: bool = False) -> List[Read]:
-    if "GetEnvironmentVariable" not in text:
+    if "GetEnvironmentVariable" not in text and "ExpandEnvironmentVariables" not in text:
         return []
     code = _strip(text)
     local = constants([(path, text)])
@@ -184,23 +193,22 @@ def scan_csharp(path: str, text: str, shared: Optional[Dict[str, Optional[str]]]
         elif open_at:
             closes[open_at.pop()] = bracket.end()
     calls = list(_CALL.finditer(code))
+    bare = []
+    own = set()  # methods this file declares itself
+    for m in _BARE.finditer(code):
+        returns = _RETURNS_MAP if m.group("method") == "GetEnvironmentVariables" else _RETURNS_STRING
+        if returns.search(code, max(0, m.start() - 80), m.start()):
+            own.add(m.group("method"))
+        else:
+            bare.append(m)
     # a file with its own method of that name calls that one, not the global import
-    if _STATIC.search(code) or everywhere and not _OWN.search(code):
-        calls += [m for m in _BARE.finditer(code)
-                  if not re.search(r"\bstring\??\s+$", code[max(0, m.start() - 30):m.start()])]
+    static = bool(_STATIC.search(code))
+    calls += [m for m in bare if static or everywhere and m.group("method") not in own]
     reads: List[Read] = []
-    for m in sorted(calls, key=lambda m: m.start()):
-        name, default, required = None, None, False
-        argument = _ARGUMENT.match(text, m.end())
-        if argument and code.startswith(text[argument.end()], argument.end()):
-            if argument.group("name") is None:
-                name = argument.group("nameof") or _unquoted(argument)
-            else:
-                key = re.split(r"\s*\.\s*", argument.group("name"))[-1]
-                # across files only PascalCase or CAPS names are constants; a
-                # camelCase one is far more likely a variable or a parameter
-                name = local.get(key, shared.get(key) if key[:1].isupper() else None)
-        fallback = _FALLBACK.match(code, closes.get(m.end() - 1, len(code)))
+    def add(m: "re.Match[str]", name: Optional[str], end: int) -> None:
+        """Record a read of name whose expression stops at end; look for ?? after it."""
+        default, required = None, False
+        fallback = _FALLBACK.match(code, end)
         if fallback:
             if _THROWS.match(code, fallback.end()):
                 required = True
@@ -208,5 +216,40 @@ def scan_csharp(path: str, text: str, shared: Optional[Dict[str, Optional[str]]]
                 value = _LITERAL.match(text, fallback.end())
                 if value and _END.match(code, value.end()):
                     default = _unquoted(value)
-        reads.append(Read(name, path, bisect_right(starts, m.start()), required, default, default is not None))
+        line = bisect_right(starts, m.start())
+        reads.append(Read(name, path, line, required, default, default is not None))
+
+    for m in sorted(calls, key=lambda m: m.start()):
+        method, after = m.group("method"), closes.get(m.end() - 1, len(code))
+        line = bisect_right(starts, m.start())
+        if method == "ExpandEnvironmentVariables":
+            string = _EXPANDED.match(text, m.end())
+            if string:
+                value = string.group("verbatim")
+                names = _PERCENT.findall(string.group("plain") if value is None else value)
+                reads.extend(Read(name, path, line, False) for name in names)
+            else:
+                reads.append(Read(None, path, line, False))
+        elif method == "GetEnvironmentVariables":
+            index = _INDEX.match(code, after)
+            if not index:
+                continue  # the whole map, no name to check
+            key = _LITERAL.match(text, index.end())
+            end = _INDEX_END.match(code, key.end()) if key else None
+            if key and end:
+                add(m, _unquoted(key), end.end())
+            else:
+                reads.append(Read(None, path, line, False))
+        else:
+            name = None
+            argument = _ARGUMENT.match(text, m.end())
+            if argument and code.startswith(text[argument.end()], argument.end()):
+                if argument.group("name") is None:
+                    name = argument.group("nameof") or _unquoted(argument)
+                else:
+                    key_name = re.split(r"\s*\.\s*", argument.group("name"))[-1]
+                    # across files only PascalCase or CAPS names are constants; a
+                    # camelCase one is far more likely a variable or a parameter
+                    name = local.get(key_name, shared.get(key_name) if key_name[:1].isupper() else None)
+            add(m, name, after)
     return reads
