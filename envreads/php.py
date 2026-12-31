@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_right
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from .model import Read
 
@@ -176,6 +176,14 @@ def scan_php(path: str, text: str) -> List[Read]:
         reads.append(Read(name, path, bisect_right(starts, at), False, default, default is not None,
                           number=number))
 
+    closes: Dict[int, int] = {}  # opening bracket -> offset past the one closing it
+    open_at: List[int] = []
+    for bracket in re.finditer(r"[()\[\]]", code):
+        if bracket.group() in "([":
+            open_at.append(bracket.start())
+        elif open_at:
+            closes[open_at.pop()] = bracket.end()
+
     for m in _CALL.finditer(code):
         if _DECLARED.search(code, max(0, m.start() - 40), m.start()):
             continue
@@ -192,10 +200,7 @@ def scan_php(path: str, text: str) -> List[Read]:
         if end.group().endswith(","):
             if func != "getenv":  # getenv's second argument is a flag
                 default, number = _literal(text, code, end.end(), _ARG_END)
-            depth, at = 1, end.end()
-            while at < len(code) and depth:
-                depth += {"(": 1, "[": 1, ")": -1, "]": -1}.get(code[at], 0)
-                at += 1
+            at = closes.get(m.end() - 1, len(code))
         else:
             at = end.end()
         fallback = _FALLBACK.match(code, at)
