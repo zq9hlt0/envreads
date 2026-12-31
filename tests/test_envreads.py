@@ -73,6 +73,26 @@ class JsReads(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertEqual(scan_js("a.ts", source), [])
 
+    def test_writes_are_not_reads(self):
+        for env in ("process.env", "Bun.env", "import.meta.env"):
+            source = ('E.A = "1"; E["B"] = "1"; delete E.C; delete E["D"]\n'
+                      'E[k] = v; delete E[k]; E[keys[0]] = "1"; delete (E.F)\n'
+                      'E.G! = "1"; E.H /* note */ = "1"\n'
+                      'E.I\n  = "1"; delete globalThis.E.J\n'
+                      'const env = E; env.K = "1"; delete env.L; env[k] = v\n').replace("E.", env + ".").replace(
+                          "E[", env + "[").replace("= E;", "= " + env + ";")
+            self.assertEqual(scan_js("a.ts", source), [], env)
+
+    def test_comparisons_and_compound_assignments_are_reads(self):
+        source = ('process.env.A == "1"; process.env.B === "1"; process.env.C != "1"\n'
+                  'process.env.D ??= "1"; process.env["E"] ||= "1"; process.env.F += ":x"\n'
+                  'process.env.G &&= "1"; process.env.H!== "1"; process.env[k] ??= "1"\n'
+                  'x = process.env.I; cache.delete(process.env.J); delete cfg[process.env.K]\n'
+                  'delete process.env.L.x; process.env.M = process.env.N || "n"\n'
+                  'const env = process.env; env.O ??= "1"; env.P === env.Q\n')
+        self.assertEqual(names(scan_js("a.ts", source)),
+                         ["?", "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "N", "O", "P", "Q"])
+
     def test_bun_env(self):
         source = ('Bun.env.A; Bun.env["B"] || "x"\n'
                   'const { C, D = "4" } = Bun.env\n'

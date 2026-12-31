@@ -518,6 +518,21 @@ _VITE_BUILTINS = frozenset({"MODE", "DEV", "PROD", "SSR", "BASE_URL"})
 _JS_DEFAULT = re.compile(r"\s*(?:\?\?|\|\|)\s*(['\"])((?:(?!\1).)*)\1")
 
 
+# `= x` after a variable replaces it; "==", "=>", "??=", "||=" and "+=" do not
+# match. "!" is TypeScript's non-null mark, which "!=" is told apart from by a space.
+_JS_PLAIN_ASSIGN = re.compile(r"\s*(?:!(?=\s)\s*)?=(?![=>])")
+_JS_DELETE = re.compile(r"(?<![A-Za-z0-9_$.])delete\b\s*\(?\s*(?:(?:globalThis|global|window)\??\.)?$")
+_JS_MEMBER = re.compile(r"\s*(?:\?\.|\.|\[)")
+
+
+def _js_only_written(code: str, start: int, end: int) -> bool:
+    """Whether the variable at code[start:end] is assigned or deleted, not read."""
+    if _JS_PLAIN_ASSIGN.match(code, end):
+        return True
+    return (_JS_DELETE.search(code[max(0, start - 40):start]) is not None
+            and _JS_MEMBER.match(code, end) is None)
+
+
 def _js_comment_line(line: str) -> bool:
     s = line.lstrip()
     return s.startswith("//") or s.startswith("*") or s.startswith("/*")
@@ -824,6 +839,9 @@ def _js_aliased(path: str, text: str) -> List[Read]:
                 continue
             covered.add(m.start())
             line, key, after = bisect_right(starts, m.start()), m.group(1), m.end()
+            close = after if key is not None else _js_closing(code, after) + 1
+            if close and _js_only_written(code, m.start(), close):
+                continue
             if key is None:
                 literal = re.compile(r"\s*(['\"`])((?:(?!\1).)*)\1\s*\]").match(text, after)
                 if literal is None or "${" in literal.group(2):
@@ -868,8 +886,13 @@ def scan_js(path: str, text: str) -> List[Read]:
         def written(m: "re.Match[str]") -> bool:  # not in a comment or a string
             return code[start + m.start()] != " "
 
+        def only_written(m: "re.Match[str]") -> bool:
+            return _js_only_written(code, start + m.start(), start + m.end())
+
         covered: List[Tuple[int, int]] = []
         for m in filter(written, _JS_DOT.finditer(line)):
+            if only_written(m):
+                continue
             if m.group().startswith("import.") and m.group(1) in _VITE_BUILTINS:
                 covered.append((m.start(), m.end()))
                 continue
@@ -879,7 +902,7 @@ def scan_js(path: str, text: str) -> List[Read]:
         for m in filter(written, _JS_BRACKET.finditer(line)):
             quote, name = m.group(1), m.group(2)
             covered.append((m.start(), m.end()))
-            if m.group().startswith("import.") and name in _VITE_BUILTINS:
+            if only_written(m) or m.group().startswith("import.") and name in _VITE_BUILTINS:
                 continue
             if quote == "`" and "${" in name:
                 reads.append(Read(None, path, lineno, False))
@@ -888,7 +911,9 @@ def scan_js(path: str, text: str) -> List[Read]:
             reads.append(Read(name, path, lineno, False, d.group(2) if d else None, bool(d)))
         for m in filter(written, _JS_ANY_BRACKET.finditer(line)):
             if not any(a <= m.start() < b for a, b in covered):
-                reads.append(Read(None, path, lineno, False))
+                close = _js_closing(code, start + m.end()) + 1  # past the "]"
+                if not (close and _js_only_written(code, start + m.start(), close)):
+                    reads.append(Read(None, path, lineno, False))
         for m in filter(written, _DENO_CALL.finditer(line)):
             # matched against the whole text: formatters wrap long calls
             arg = _DENO_NAME.match(text, start + m.end())
