@@ -13,6 +13,7 @@ from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tupl
 from .compose import is_compose_file, scan_compose
 from .model import Read
 from .rust import RUST_EXT, build_variables, constants, scan_rust
+from .csharp import CS_EXT, constants as cs_constants, scan_csharp
 from .jvm import JVM_EXT, constants as jvm_constants, scan_jvm
 from .php import PHP_EXT, scan_php
 from .ruby import RUBY_EXT, RUBY_FILES, TEMPLATE_EXT, scan_ruby, scan_template
@@ -59,7 +60,7 @@ def iter_source_files(root: str, excludes: Sequence[str]) -> Iterator[str]:
         for name in sorted(filenames):
             ext = os.path.splitext(name)[1].lower()
             if (ext in PY_EXT or ext in JS_EXT or ext in GO_EXT or is_compose_file(name)
-                    or ext in PHP_EXT or ext in JVM_EXT or ext in RUBY_EXT or ext in RUST_EXT or name in RUBY_FILES or ext in TEMPLATE_EXT):
+                    or ext in PHP_EXT or ext in JVM_EXT or ext in CS_EXT or ext in RUBY_EXT or ext in RUST_EXT or name in RUBY_FILES or ext in TEMPLATE_EXT):
                 path = os.path.join(dirpath, name)
                 if os.path.isfile(path):  # not a dangling link or a pipe
                     yield path
@@ -893,6 +894,7 @@ def scan_reads(root: str, excludes: Sequence[str] = DEFAULT_EXCLUDES,
     trees: List[Tuple[str, ast.AST]] = []  # settings classes can span files
     rust: List[Tuple[str, str]] = []  # constants can be declared in another file
     jvm: List[Tuple[str, str]] = []  # and so can Java and Kotlin ones
+    csharp: List[Tuple[str, str]] = []
     base = os.path.abspath(root)
     rel_base = base if os.path.isdir(base) else os.path.dirname(base)
     for path in iter_source_files(root, excludes):
@@ -922,6 +924,8 @@ def scan_reads(root: str, excludes: Sequence[str] = DEFAULT_EXCLUDES,
             rust.append((rel, text))
         elif ext in JVM_EXT:
             jvm.append((rel, text))
+        elif ext in CS_EXT:
+            csharp.append((rel, text))
         elif ext in PHP_EXT:
             reads.extend(scan_php(rel, text))
         elif ext in RUBY_EXT or name in RUBY_FILES:
@@ -935,6 +939,9 @@ def scan_reads(root: str, excludes: Sequence[str] = DEFAULT_EXCLUDES,
     named = jvm_constants(jvm)
     for rel, text in jvm:
         reads.extend(scan_jvm(rel, text, named))
+    cs_named = cs_constants(csharp)
+    for rel, text in csharp:
+        reads.extend(scan_csharp(rel, text, cs_named))
     reads.extend(_project_reads(trees))
     reads.extend(settings_reads(trees))
     return reads, count
