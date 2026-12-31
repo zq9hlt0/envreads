@@ -12,6 +12,7 @@ from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tupl
 
 from .compose import is_compose_file, scan_compose
 from .model import Read
+from .ruby import RUBY_EXT, RUBY_FILES, TEMPLATE_EXT, scan_ruby, scan_template
 from .settings import imported_names, settings_reads
 
 DEFAULT_EXCLUDES = (
@@ -54,7 +55,8 @@ def iter_source_files(root: str, excludes: Sequence[str]) -> Iterator[str]:
         dirnames[:] = subdirs(dirpath, dirnames, excl)
         for name in sorted(filenames):
             ext = os.path.splitext(name)[1].lower()
-            if ext in PY_EXT or ext in JS_EXT or ext in GO_EXT or is_compose_file(name):
+            if (ext in PY_EXT or ext in JS_EXT or ext in GO_EXT or is_compose_file(name)
+                    or ext in RUBY_EXT or name in RUBY_FILES or ext in TEMPLATE_EXT):
                 path = os.path.join(dirpath, name)
                 if os.path.isfile(path):  # not a dangling link or a pipe
                     yield path
@@ -892,6 +894,11 @@ def scan_reads(root: str, excludes: Sequence[str] = DEFAULT_EXCLUDES,
         rel = os.path.relpath(path, rel_base).replace(os.sep, "/")
         ext = os.path.splitext(path)[1].lower()
         text = _read_text(path)
+        name = os.path.basename(path)
+        if ext in TEMPLATE_EXT and not is_compose_file(name):
+            # YAML and other templates count as code only when they have ERB tags
+            if "<%" not in text:
+                continue
         count += 1
         if ext in PY_EXT:
             try:
@@ -904,8 +911,12 @@ def scan_reads(root: str, excludes: Sequence[str] = DEFAULT_EXCLUDES,
             reads.extend(scan_js(rel, text))
         elif ext in GO_EXT:
             reads.extend(scan_go(rel, text))
-        elif is_compose_file(os.path.basename(path)):
+        elif is_compose_file(name):
             reads.extend(scan_compose(rel, text))
+        elif ext in RUBY_EXT or name in RUBY_FILES:
+            reads.extend(scan_ruby(rel, text))
+        elif ext in TEMPLATE_EXT:
+            reads.extend(scan_template(rel, text))
     reads.extend(_project_reads(trees))
     reads.extend(settings_reads(trees))
     return reads, count
