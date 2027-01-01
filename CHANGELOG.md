@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Count `os.environ.pop` and `os.environ.setdefault` as reads when their value is used. Their entries were reported as unused. A call that throws the value away only keeps an entry from being `unused`.
+
 ## 0.2.0
 
 - Read explicit environment requirements and fallbacks in shell scripts. Compare literal defaults, including `PORT="${PORT:-8000}"`, and distinguish an unset variable from an empty one for `${NAME?message}`.

@@ -30,6 +30,33 @@ class PythonReads(unittest.TestCase):
         self.assertEqual(by["C"].default, "x")
         self.assertTrue(by["C"].has_default)
 
+    def test_pop_and_setdefault_with_a_used_value(self):
+        reads = scan_python("m.py", (
+            "import os\nfrom os import environ as E\n"
+            "a = os.environ.pop('A')\nb = E.pop('B', None)\nc = int(os.environ.pop('C', '2'))\n"
+            "d = os.environ.setdefault('D', '1')\nf(E.setdefault('F', value='x'))\n"
+            "g = os.environ.pop(name)\n"))
+        by = {r.name: r for r in reads}
+        self.assertEqual(names(reads), ["?", "A", "B", "C", "D", "F"])
+        self.assertEqual([n for n in "ABCDF" if by[n].required], ["A"])
+        self.assertEqual([by[n].default for n in "ABCDF"], [None, None, "2", "1", "x"])
+        self.assertTrue(by["B"].has_default)
+        self.assertFalse(any(r.discarded for r in reads))
+
+    def test_a_discarded_value_keeps_an_entry_but_asks_for_none(self):
+        with tempfile.TemporaryDirectory() as root:
+            with open(os.path.join(root, "m.py"), "w") as handle:
+                handle.write("import os\nos.environ.pop('KEPT')\n"
+                             "os.environ.setdefault('ALSO', '1')\nos.environ.pop('GONE', None)\n"
+                             "os.environ.pop(name, None)\nx = os.environ.pop('USED')\n")
+            with open(os.path.join(root, ".env.example"), "w") as handle:
+                handle.write("# KEPT=\nALSO=2\nUSED=\nSTALE=\n")
+            report = run(root)
+        self.assertEqual([(f.kind, f.name) for f in report.findings],
+                         [("unused", "STALE"), ("required-empty", "USED")])
+        self.assertEqual([r.name for r in report.reads], ["USED"])
+        self.assertEqual(report.dynamic, [])
+
     def test_default_keyword_and_non_literal(self):
         reads = scan_python("m.py", "import os\nos.getenv('A', default='1')\nos.getenv(n)\nos.environ.get(n, 'z')\n")
         self.assertEqual(reads[0].default, "1")

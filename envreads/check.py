@@ -31,8 +31,8 @@ def check(reads: Sequence[Read], docs: Sequence[Doc], ignore: Sequence[str] = ()
         if is_dotenv_doc(os.path.basename(d.path)):
             dotenv[d.name].append(d)
 
-    literal = [r for r in reads if r.name is not None]
-    read_names = {r.name for r in literal}
+    literal = [r for r in reads if r.name is not None and not r.discarded]
+    read_names = {r.name for r in reads if r.name is not None}
 
     # Compose itself reads these from .env, so listing them is not leftover config.
     if any(is_compose_file(os.path.basename(r.path)) for r in reads):
@@ -131,7 +131,7 @@ def run(root: str, excludes: Sequence[str] = DEFAULT_EXCLUDES, ignore: Sequence[
         reads, count = scan_reads(root, excludes, skipped)
     docs, files = scan_docs(root, excludes)
     reads = resolve_names(reads, [d.name for d in docs])
-    report = Report(reads=[r for r in reads if r.name is not None],
+    report = Report(reads=[r for r in reads if r.name is not None and not r.discarded],
                     docs=list(docs), dynamic=[r for r in reads if r.name is None],
                     files_scanned=count, doc_files=files, skipped=skipped)
     report.findings = check(reads, docs, ignore)

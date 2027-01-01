@@ -26,6 +26,9 @@ class Read:
     nested: Optional[str] = None
     number: bool = False  # the default is a number, so 30 and 30.0 agree
     accepts_empty: bool = False  # shell ${X?}: unset is an error, empty is allowed
+    # the code names it but throws the value away: enough to keep a dotenv entry,
+    # not to ask for one
+    discarded: bool = False
 
 
 @dataclass(frozen=True)

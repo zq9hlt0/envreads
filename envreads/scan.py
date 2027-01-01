@@ -149,6 +149,7 @@ class _PyVisitor(ast.NodeVisitor):
         self.envs: Dict[str, object] = {}  # names bound to an _Env or _Environs
         self.blocks: List[Tuple[object, Optional[str]]] = []  # open `with env.prefixed(...)`
         self.reads: List[Read] = []
+        self.statements: Set[ast.AST] = set()  # expressions whose value is thrown away
 
     # -- imports
     def visit_Import(self, node: ast.Import) -> None:
@@ -378,7 +379,31 @@ class _PyVisitor(ast.NodeVisitor):
              default: Optional[str] = None, has_default: bool = False) -> None:
         self.reads.append(Read(name, self.path, getattr(node, "lineno", 0), required, default, has_default))
 
+    def _add_take(self, node: ast.Call, method: str) -> None:
+        """os.environ.pop(name[, default]) and os.environ.setdefault(name, value)."""
+        keywords = {kw.arg: kw.value for kw in node.keywords}
+        args = node.args
+        name_node = args[0] if args else keywords.get("key")
+        if name_node is None or isinstance(name_node, ast.Starred):
+            return
+        name = self._literal_name(name_node)
+        if node in self.statements:
+            if name is not None:
+                self.reads.append(Read(name, self.path, node.lineno, False, discarded=True))
+            return
+        default_node = args[1] if len(args) > 1 else keywords.get(
+            "default" if method == "pop" else "value")
+        # pop without a default raises when the name is unset
+        required = method == "pop" and default_node is None and None not in keywords
+        self._add(name, node, required,
+                  default=None if default_node is None else self._default_text(default_node),
+                  has_default=default_node is not None)
+
     # -- reads
+    def visit_Expr(self, node: ast.Expr) -> None:
+        self.statements.add(node.value)
+        self.generic_visit(node)
+
     def visit_Subscript(self, node: ast.Subscript) -> None:
         if self._is_environ(node.value) and isinstance(node.ctx, ast.Load):
             key = node.slice
@@ -393,7 +418,10 @@ class _PyVisitor(ast.NodeVisitor):
             isinstance(func, ast.Attribute) and func.attr == "get" and self._is_environ(func.value)
         )
         env_method = self._env_method(func)
-        if env_method is not None:
+        if (isinstance(func, ast.Attribute) and func.attr in ("pop", "setdefault")
+                and self._is_environ(func.value)):
+            self._add_take(node, func.attr)
+        elif env_method is not None:
             env, method = env_method
             if isinstance(env, _Env):
                 self._add_env(node, env, method)
