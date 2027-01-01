@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Read the variables in Python's `os.path.expandvars("...")`, which were reported as unused, and count a non-literal argument as a dynamic read. `import os.path` alone now also counts as importing `os`.
 - Count `os.environ.pop` and `os.environ.setdefault` as reads when their value is used. Their entries were reported as unused. A call that throws the value away only keeps an entry from being `unused`.
 
 ## 0.2.0

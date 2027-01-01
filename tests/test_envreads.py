@@ -57,6 +57,21 @@ class PythonReads(unittest.TestCase):
         self.assertEqual([r.name for r in report.reads], ["USED"])
         self.assertEqual(report.dynamic, [])
 
+    def test_expandvars(self):
+        src = ('import os.path\nfrom os import path as p\nfrom os.path import expandvars as ev\n'
+               'import os.path as q\n'
+               'os.path.expandvars("$CACHE_DIR/x"); p.expandvars("${B}_$C")\n'
+               'ev(b"$D"); q.expandvars(path="$E/$$F $1 ${G-x} plain")\n'
+               'os.environ["H"]\n')
+        reads = scan_python("m.py", src)
+        self.assertEqual(names(reads), ["B", "C", "CACHE_DIR", "D", "E", "F", "H"])
+        self.assertFalse(any(r.required for r in reads if r.name != "H"))
+
+    def test_expandvars_of_a_value_built_at_run_time_is_dynamic(self):
+        src = ('import os\nos.path.expandvars(x); os.path.expandvars(f"$A/{x}"); os.path.expandvars("$B" + x)\n'
+               'other.expandvars("$C"); expandvars("$D")\n')
+        self.assertEqual(names(scan_python("m.py", src)), ["?", "?", "?"])
+
     def test_default_keyword_and_non_literal(self):
         reads = scan_python("m.py", "import os\nos.getenv('A', default='1')\nos.getenv(n)\nos.environ.get(n, 'z')\n")
         self.assertEqual(reads[0].default, "1")

@@ -105,6 +105,9 @@ _ENV_FIXED_NAME = {
 }
 _ENV_CLASSES = ("Env", "FileAwareEnv")
 
+# What os.path.expandvars fills in: $X and ${X}. Text such as $1 names nothing.
+_PY_REFERENCE = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))", re.ASCII)
+
 
 class _Env:
     """One django-environ object and what its constructor declared."""
@@ -139,6 +142,8 @@ class _PyVisitor(ast.NodeVisitor):
         self.os_names: Set[str] = set()  # names bound to the os module
         self.environ_names: Set[str] = set()  # names bound to os.environ
         self.getenv_names: Set[str] = set()  # names bound to os.getenv
+        self.path_names: Set[str] = set()  # names bound to os.path
+        self.expandvars_names: Set[str] = set()  # names bound to os.path.expandvars
         self.decouple_names: Set[str] = set()  # names bound to the decouple module
         self.config_names: Set[str] = set()  # names that call into python-decouple
         self.factory_names: Set[str] = set()  # names bound to Config or AutoConfig
@@ -154,8 +159,10 @@ class _PyVisitor(ast.NodeVisitor):
     # -- imports
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
-            if alias.name == "os":
+            if alias.name == "os" or (alias.name == "os.path" and not alias.asname):
                 self.os_names.add(alias.asname or "os")
+            elif alias.name == "os.path":
+                self.path_names.add(alias.asname)
             elif alias.name == "decouple":
                 self.decouple_names.add(alias.asname or "decouple")
             elif alias.name == "environ":
@@ -171,6 +178,12 @@ class _PyVisitor(ast.NodeVisitor):
                     self.environ_names.add(bound)
                 elif alias.name == "getenv":
                     self.getenv_names.add(bound)
+                elif alias.name == "path":
+                    self.path_names.add(bound)
+        elif node.module == "os.path" and node.level == 0:
+            for alias in node.names:
+                if alias.name == "expandvars":
+                    self.expandvars_names.add(alias.asname or alias.name)
         elif node.module == "decouple" and node.level == 0:
             for alias in node.names:
                 if alias.name == "config":
@@ -266,6 +279,17 @@ class _PyVisitor(ast.NodeVisitor):
             and isinstance(node.value, ast.Name)
             and node.value.id in self.os_names
         )
+
+    def _is_expandvars(self, node: ast.AST) -> bool:
+        if isinstance(node, ast.Name):
+            return node.id in self.expandvars_names
+        if not (isinstance(node, ast.Attribute) and node.attr == "expandvars"):
+            return False
+        owner = node.value
+        if isinstance(owner, ast.Name):
+            return owner.id in self.path_names
+        return (isinstance(owner, ast.Attribute) and owner.attr == "path"
+                and isinstance(owner.value, ast.Name) and owner.value.id in self.os_names)
 
     @staticmethod
     def _is_from(node: ast.AST, names: Set[str], modules: Set[str], attrs: Tuple[str, ...]) -> bool:
@@ -399,6 +423,21 @@ class _PyVisitor(ast.NodeVisitor):
                   default=None if default_node is None else self._default_text(default_node),
                   has_default=default_node is not None)
 
+    def _add_expanded(self, node: ast.Call) -> None:
+        """os.path.expandvars(text): unset names are left as they are written."""
+        text_node = node.args[0] if node.args else next(
+            (kw.value for kw in node.keywords if kw.arg == "path"), None)
+        if text_node is None:
+            return
+        text = text_node.value if isinstance(text_node, ast.Constant) else None
+        if isinstance(text, bytes):
+            text = text.decode("utf-8", errors="replace")
+        if not isinstance(text, str):
+            self._add(None, node, required=False)
+            return
+        for ref in _PY_REFERENCE.finditer(text):
+            self._add(ref.group(1) or ref.group(2), node, required=False)
+
     # -- reads
     def visit_Expr(self, node: ast.Expr) -> None:
         self.statements.add(node.value)
@@ -421,6 +460,8 @@ class _PyVisitor(ast.NodeVisitor):
         if (isinstance(func, ast.Attribute) and func.attr in ("pop", "setdefault")
                 and self._is_environ(func.value)):
             self._add_take(node, func.attr)
+        elif self._is_expandvars(func):
+            self._add_expanded(node)
         elif env_method is not None:
             env, method = env_method
             if isinstance(env, _Env):
